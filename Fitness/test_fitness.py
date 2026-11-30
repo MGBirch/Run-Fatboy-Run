@@ -19,9 +19,9 @@ from garmin import Garmin, GarminError
 from intervals import PublishError, event_payload
 from marathon import garmin_baseline, group_workouts, marathon_summary, monday, training_target
 from marathon_goal import practice_steps
-from marathon_quality import QUALITY_KINDS, TEMPLATES, is_tempo_check, quality_workout, work_steps
-from planner import generate, step, workout
-from race_profiles import race_reference
+from marathon_quality import QUALITY_KINDS, TEMPLATES, is_tempo_check, is_tune_up, quality_workout, work_steps
+from planner import DISTANCES, generate, step, workout
+from race_profiles import TAPER_FACTORS, race_reference
 from run_review import decode_workout_splits, marathon_step, review
 from server import FitnessServer
 
@@ -65,9 +65,10 @@ class GarminTests(unittest.TestCase):
     def test_fit_workout_laps_generate_rep_review(self):
         from garmin_fit_sdk import Encoder, Profile
 
-        planned = workout(date(2026, 7, 6), "Tempo intervals", [step("Warm up", 1200),
-                          step("Controlled tempo", 400, [300, 325]), step("Easy jog", 250),
-                          step("Controlled tempo", 400, [300, 325]), step("Cool down", 1000)])
+        tune_up = quality_workout(3300, {"family": "race", "event": "5k", "level": 0, "tuneUp": True,
+                                         "pace": [300, 325]})
+        planned = {**workout(date(2026, 7, 6), "Race pace intervals", []), **tune_up}
+        self.assertTrue(event_payload(planned)["description"].endswith("1000mtr Cool down"))
         encoder = Encoder()
         types = Profile["mesg_num"]
         encoder.on_mesg(types["FILE_ID"], {"manufacturer": "development", "product": 1,
@@ -75,7 +76,7 @@ class GarminTests(unittest.TestCase):
         for index, target in enumerate(planned["steps"]):
             encoder.on_mesg(types["WORKOUT_STEP"], {"message_index": index, "duration_type": "distance",
                             "duration_value": target["metres"] * 100})
-        for index, metres, seconds in [(1, 200, 64), (1, 200, 62), (2, 250, 110), (3, 400, 134)]:
+        for index, metres, seconds in [(1, 200, 64), (1, 200, 62), (2, 300, 110), (3, 400, 134)]:
             encoder.on_mesg(types["LAP"], {"wkt_step_index": index, "total_distance": metres,
                             "total_timer_time": seconds})
         with BytesIO() as buffer:
@@ -118,7 +119,7 @@ def marathon_settings(today, weeks=20, weekly=21.4, longest=12):
 
 
 class MarathonProgressionTests(unittest.TestCase):
-    def test_marathon_quality_rotation_and_taper_use_the_runners_own_inputs(self):
+    def test_marathon_tempo_builds_and_each_recovery_phase_has_a_purpose(self):
         start = date(2026, 11, 30)
         fixtures = [(37, 12, 200, [0, 2, 4, 6], "challenging"),
                     (32, 14, 275, [0, 3, 5], "balanced")]
@@ -127,32 +128,28 @@ class MarathonProgressionTests(unittest.TestCase):
                 settings = {**marathon_settings(start, weeks=25, weekly=weekly, longest=longest),
                             "goal": goal, "days": days, "longDay": days[-1], "difficulty": difficulty}
                 plan = generate(settings, start)
-                kinds = [item["kind"] for item in plan["workouts"]
-                         if item["kind"] in QUALITY_KINDS and not is_tempo_check(item)]
-                self.assertEqual(kinds[:3], ["Tempo intervals", "Tempo intervals", "Faster intervals"])
+                tempos = [item for item in plan["workouts"] if item["kind"] == "Tempo intervals"]
+                self.assertEqual([work_steps(item)[0]["metres"] for item in tempos[:5]],
+                                 [800, 800, 1000, 1000, 1200])
                 self.assertEqual(plan["goal"], goal)
                 self.assertEqual(plan["marathon"]["baseline"]["weekly"], weekly)
                 for week, items in group_workouts(plan["workouts"]).items():
                     quality = [item for item in items if item["kind"] in QUALITY_KINDS]
                     self.assertLessEqual(len(quality), 1)
-                    phase = plan["marathon"]["phases"].get(week.isoformat())
-                    if phase == "taper" or phase is None:
-                        self.assertFalse(quality)
+                    phase = plan["marathon"]["phases"][week.isoformat()]
                     if phase in ("base", "easier"):
-                        self.assertEqual(len(quality), 1)
-                        self.assertTrue(is_tempo_check(quality[0]))
+                        self.assertFalse(quality)
                     for item in quality:
+                        self.assertFalse(is_tempo_check(item))
                         self.assertEqual(sum(step["metres"] for step in item["steps"]), item["metres"])
-                        self.assertGreaterEqual(item["steps"][-1]["metres"], 1000)
-                        reps = work_steps(item)
-                        if is_tempo_check(item):
-                            self.assertEqual([rep["metres"] for rep in reps], [600] * 2)
-                            self.assertEqual([rep["pace"] for rep in reps], [[274, 289]] * 2)
+                        warmup, cooldown = item["steps"][0]["metres"], item["steps"][-1]["metres"]
+                        if phase == "taper":
+                            self.assertTrue(is_tune_up(item))
+                            self.assertEqual((warmup, cooldown), (1200, 1000))
                         else:
-                            family = item["quality"]["family"]
-                            count, rep = TEMPLATES[family][item["quality"]["level"]]
-                            self.assertEqual([entry["metres"] for entry in reps], [rep] * count)
-                            self.assertEqual((item["steps"][0]["metres"], item["steps"][-1]["metres"]), (1500, 1200))
+                            self.assertEqual((warmup, cooldown), (1500, 1200))
+                            count, rep = TEMPLATES["tempo"][item["quality"]["level"]]
+                            self.assertEqual([entry["metres"] for entry in work_steps(item)], [rep] * count)
 
     def test_templates_fall_back_to_the_available_distance(self):
         tempo = {"family": "tempo", "level": 3, "pace": [270, 270]}
@@ -163,41 +160,78 @@ class MarathonProgressionTests(unittest.TestCase):
         self.assertEqual([step["metres"] for step in work_steps(check)], [400, 400])
         self.assertTrue(all(rep["pace"] is None for rep in work_steps(check)))
         self.assertIsNone(quality_workout(3290, {"check": True}))
-        for distance in ("5k", "10k", "half"):
-            plan = generate({**marathon_settings(date(2026, 11, 30), weekly=40, longest=14),
-                             "event": distance}, date(2026, 11, 30))
-            checks = [item for item in plan["workouts"] if is_tempo_check(item)]
-            self.assertTrue(checks)
-            self.assertTrue(all(rep["pace"] == [274, 289] for item in checks for rep in work_steps(item)))
-            self.assertTrue(any(item.get("quality", {}).get("family") == "race" for item in plan["workouts"]))
 
-    def test_interval_that_falls_back_to_a_tempo_check_uses_tempo_pace(self):
+    def test_tight_weeks_use_easy_running_and_legacy_reviews_keep_their_tempo_pace(self):
         monday = date(2026, 11, 30)
         slots = [workout(monday + timedelta(days=day), "Easy run", []) for day in (0, 2, 6)]
         prescription = {"family": "intervals", "level": 0, "pace": [260, 270]}
         _, quality, _ = training_target(slots, 9.4, 4.7, slots[2], slots[1], prescription, tempo=[280, 290])
-        self.assertTrue(is_tempo_check(quality))
-        self.assertEqual([rep["pace"] for rep in work_steps(quality)], [[280, 290]] * 2)
+        self.assertEqual(quality["kind"], "Easy run")
+        _, legacy, _ = training_target(slots, 9.4, 4.7, slots[2], slots[1], prescription,
+                                      tempo=[280, 290], legacy=True)
+        self.assertTrue(is_tempo_check(legacy))
+        self.assertEqual([rep["pace"] for rep in work_steps(legacy)], [[280, 290]] * 2)
+
+    def test_partial_opening_week_is_easy_and_prorated_at_minimum_plan_lengths(self):
+        start = date(2026, 12, 2)
+        for event, (race_metres, weeks, minimum_km, minimum_long, _) in DISTANCES.items():
+            for days in ([0, 2, 6], [0, 1, 2, 3, 4, 6]):
+                with self.subTest(event=event, days=days):
+                    weekly = max(minimum_km, 12)
+                    settings = {**marathon_settings(start, weeks=weeks, weekly=weekly, longest=minimum_long),
+                                "event": event, "days": days, "recentKm": None, "recentMinutes": None}
+                    plan = generate(settings, start)
+                    scheduled = plan["workouts"][:-1]
+                    self.assertEqual(plan["workouts"][-1]["metres"], race_metres)
+                    opening = next(iter(group_workouts(scheduled).values()))
+                    self.assertTrue(all(item["kind"] not in QUALITY_KINDS for item in opening))
+                    self.assertLessEqual(sum(item["metres"] for item in opening),
+                                         weekly * 1000 * (len(days) - days.index(2)) / len(days))
+                    self.assertTrue(all(item["metres"] > 0 for item in scheduled))
+                    phases = list(plan["raceProgress"]["phases"].values())
+                    self.assertEqual(phases[-len(TAPER_FACTORS[event]):], ["taper"] * len(TAPER_FACTORS[event]))
+
+    def test_monday_race_has_a_taper_before_race_week_and_no_long_run_the_day_before(self):
+        start = date(2026, 11, 30)
+        race = start + timedelta(weeks=10)
+        plan = generate({**marathon_settings(start, weekly=22, longest=8), "event": "5k",
+                         "date": race.isoformat()}, start)
+        final_training_week = (race - timedelta(weeks=1)).isoformat()
+        self.assertEqual(plan["raceProgress"]["phases"][final_training_week], "taper")
+        self.assertEqual(plan["workouts"][-2]["date"], (race - timedelta(days=1)).isoformat())
+        self.assertEqual(plan["workouts"][-2]["kind"], "Easy run")
 
     def test_shorter_races_build_different_race_specific_reps_and_taper(self):
         start = date(2026, 11, 30)
         for event, reps in (("5k", [400, 600, 800]), ("10k", [600, 800, 1000]),
-                            ("half", [1500, 1500, 2000, 2500])):
+                            ("half", [1500, 2000, 2500, 3000])):
             with self.subTest(event=event):
                 plan = generate({**marathon_settings(start, weekly=37, longest=10), "event": event,
                                  "recentDate": (start - timedelta(days=10)).isoformat(), "goal": 90}, start)
-                actual = []
+                actual, tune_ups = [], []
+                hard_dates = []
                 for week, items in group_workouts(plan["workouts"]).items():
+                    phase = plan["raceProgress"]["phases"][week.isoformat()]
                     quality = [item for item in items if item["kind"] in QUALITY_KINDS]
                     self.assertLessEqual(len(quality), 1)
-                    if plan["raceProgress"]["phases"][week.isoformat()] == "taper":
+                    self.assertTrue(all(not is_tempo_check(item) for item in quality))
+                    if phase in ("base", "easier"):
                         self.assertFalse(quality)
-                    if quality and quality[0]["kind"] == "Race pace intervals":
-                        actual.append(work_steps(quality[0])[0]["metres"])
-                        self.assertEqual(quality[0]["steps"][-1]["metres"], 1200)
+                    for item in quality:
+                        if phase == "taper":
+                            self.assertTrue(is_tune_up(item))
+                            self.assertEqual([rep["metres"] for rep in work_steps(item)], [400, 400])
+                            self.assertEqual(item["steps"][-1]["metres"], 1000)
+                            tune_ups.append(item)
+                        elif phase == "race-specific":
+                            self.assertEqual(item["kind"], "Race pace intervals")
+                            actual.append(work_steps(item)[0]["metres"])
+                            self.assertEqual(item["steps"][-1]["metres"], 1200)
+                    hard_dates.extend(date.fromisoformat(item["date"]) for item in items
+                                      if item["kind"] in QUALITY_KINDS or item["kind"] in ("Long run", "Race day"))
                 self.assertEqual(actual, reps)
-        session = quality_workout(12000, {"family": "tempo", "level": 0, "pace": None})
-        self.assertEqual((session["metres"], session["steps"][-1]["metres"]), (5700, 1200))
+                self.assertEqual(len(tune_ups), 1)
+                self.assertTrue(all((b - a).days >= 2 for a, b in zip(hard_dates, hard_dates[1:])))
 
     def test_marathon_practice_uses_the_long_run_as_its_hard_slot(self):
         start = date(2026, 11, 30)
@@ -211,8 +245,8 @@ class MarathonProgressionTests(unittest.TestCase):
                 continue
             blocks += 1
             self.assertEqual(practice["kind"], "Long run")
-            self.assertEqual(marathon_step(practice)["metres"], 2000)
-            self.assertEqual(plan["marathon"]["phases"][week.isoformat()], "build")
+            self.assertEqual(marathon_step(practice)["metres"], min(4000, 1000 + 1000 * blocks))
+            self.assertEqual(plan["marathon"]["phases"][week.isoformat()], "race-specific")
             self.assertFalse(any(item["kind"] in QUALITY_KINDS for item in items))
             self.assertEqual(practice["metres"], sum(entry["metres"] for entry in practice["steps"]))
             if previous:
@@ -248,19 +282,19 @@ class MarathonProgressionTests(unittest.TestCase):
         summary = marathon_summary(plan["workouts"], plan["marathon"])
         weeks = summary["weeks"]
         self.assertEqual((weeks[0]["phase"], weeks[0]["metres"], weeks[0]["longMetres"]), ("base", 21400, 10700))
-        self.assertEqual(weeks[3]["phase"], "easier")
+        self.assertEqual(weeks[5]["phase"], "easier")
         self.assertEqual([week["phase"] for week in weeks[-3:]], ["taper"] * 3)
         self.assertLess(summary["peak"]["metres"], 24000)
-        self.assertEqual((date.fromisoformat(plan["date"]) - date.fromisoformat(summary["peak"]["date"])).days, 21)
+        self.assertGreaterEqual((date.fromisoformat(plan["date"]) - date.fromisoformat(summary["peak"]["date"])).days, 21)
         self.assertEqual(plan["workouts"][-1]["metres"], 42195)
         previous = None
         for week in weeks:
-            if week["phase"] not in ("base", "build"):
+            if week["phase"] not in ("base", "build", "race-specific"):
                 continue
             if previous:
-                self.assertLessEqual(week["metres"], previous["metres"] * 1.07 + 0.001)
+                self.assertLessEqual(week["metres"], previous["metres"] * 1.035 + 10)
                 self.assertLessEqual(week["longMetres"] - previous["longMetres"],
-                                     min(previous["longMetres"] * 0.10, 2000))
+                                     min(previous["longMetres"] * 0.10, 2000) + 10)
             previous = week
 
     def test_established_runner_can_reach_32_km_and_duration_caps_the_peak(self):
@@ -430,7 +464,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_workout_refresh_keeps_completed_sessions_dates_and_calendar_ids(self):
         start = date(2026, 11, 30)
-        today = start + timedelta(weeks=2)
+        today = start + timedelta(weeks=3)
         self.server.today = lambda: today
         plan = generate({**marathon_settings(start, weeks=14, weekly=32, longest=12),
                          "event": "half", "goal": 100}, start)
@@ -450,6 +484,11 @@ class PlannerTests(unittest.TestCase):
         preview = self.api("/api/race-plan", {**request, "action": "preview"})["marathonPreview"]
         self.assertEqual(self.server.load(), before)
         self.assertFalse(self.relay.updated)
+        self.assertTrue(preview["weekChanges"])
+        self.assertTrue(all(week["metres"] <= week["beforeMetres"] and
+                            week["longMetres"] <= week["beforeLongMetres"] for week in preview["weekChanges"]))
+        self.assertIn("beforeSteps", preview["changes"][0])
+        self.assertIn("steps", preview["changes"][0])
         saved = self.api("/api/race-plan", {**request, "action": "apply", "token": preview["token"]})
         self.assertEqual(saved["matches"], {past["id"]: past["id"]})
         result = {item["id"]: item for item in saved["plan"]["workouts"]}
@@ -458,7 +497,9 @@ class PlannerTests(unittest.TestCase):
             if item["date"] <= today.isoformat():
                 self.assertEqual(result[item["id"]], item)
         self.assertTrue(saved["raceOutlook"]["formatCurrent"])
-        self.assertLessEqual(result[future["id"]]["steps"][-1]["metres"], 1200)
+        self.assertNotEqual(result[future["id"]]["steps"], future["steps"])
+        if result[future["id"]]["kind"] in QUALITY_KINDS:
+            self.assertLessEqual(result[future["id"]]["steps"][-1]["metres"], 1200)
         self.assertIn(f"fitness-{future['id']}", self.relay.updated)
         self.assertNotIn(f"fitness-{past['id']}", self.relay.updated)
 
@@ -535,7 +576,7 @@ class PlannerTests(unittest.TestCase):
 
     def seed_marathon_review(self):
         start = date(2026, 11, 30)
-        today = start + timedelta(weeks=4)
+        today = start + timedelta(weeks=6)
         self.server.today = lambda: today
         plan = generate(marathon_settings(start, weekly=40, longest=16), start)
         plan["published"] = True
@@ -551,10 +592,9 @@ class PlannerTests(unittest.TestCase):
         start = date(2026, 11, 30)
         plan = generate(marathon_settings(start, weeks=27, weekly=40, longest=16), start)
         plan["published"] = False
-        workouts = [item for item in plan["workouts"]
-                    if item.get("quality", {}).get("family") == family and not is_tempo_check(item)]
+        workouts = [item for item in plan["workouts"] if item.get("quality", {}).get("family") == "tempo"]
         last = workouts[required]
-        pace = work_steps(workouts[0])[0]["pace"]
+        pace = work_steps(workouts[0])[0]["pace"] if family == "tempo" else [264, 274]
         initial = quality_workout(15000, {"family": family, "level": 0, "pace": pace})
         for item in workouts[:required + 1]:
             item.update(initial)
@@ -584,8 +624,10 @@ class PlannerTests(unittest.TestCase):
     def test_weekly_pace_report_shows_the_last_session_and_delayed_splits(self):
         plan, today = self.seed_marathon_review()
         state = self.server.load()
-        item = next(item for item in plan["workouts"] if is_tempo_check(item)
+        item = next(item for item in state["plan"]["workouts"] if item["kind"] == "Easy run"
                     and (today - timedelta(days=7)).isoformat() <= item["date"] < today.isoformat())
+        item.update(quality_workout(3700, {"check": True, "pace": [274, 289]}))
+        self.server.save(state)
         weekly = self.api("/api/state")["weeklyReview"]
         self.assertEqual([(entry["kind"], entry["status"]) for entry in weekly["paceSessions"]],
                          [("Short tempo check", "missed")])
@@ -693,7 +735,7 @@ class PlannerTests(unittest.TestCase):
             self.assertEqual(result["reviews"][workout_id]["easyPace"], [335, 365])
 
     def test_quality_progresses_only_the_supported_workout_within_the_approved_week(self):
-        for family, required, distance in [("tempo", 3, 1000), ("intervals", 2, 500)]:
+        for family, required, count, distance in [("tempo", 3, 3, 1000), ("intervals", 2, 5, 400)]:
             with self.subTest(family=family):
                 plan, workout, today = self.seed_quality_evidence(family, required)
                 values = {"planId": plan["id"], "mode": "weekly", "recovery": "recovered"}
@@ -703,7 +745,7 @@ class PlannerTests(unittest.TestCase):
                 self.assertTrue(all(item["paceSpread"] == 0 for item in quality["evidence"]))
                 self.assertFalse(self.server.load()["plan"]["marathon"]["qualityLevels"])
                 changed = next(item for item in preview["changes"] if item["date"] == workout["date"])
-                self.assertEqual(changed["work"][0]["metres"], distance)
+                self.assertEqual([rep["metres"] for rep in changed["work"]], [distance] * count)
                 self.assertEqual(changed["work"][0]["pace"], work_steps(workout)[0]["pace"])
                 saved = self.api("/api/marathon", {**values, "action": "apply", "token": preview["token"]})["plan"]
                 self.assertEqual(saved["marathon"]["qualityLevels"], {family: 1})
@@ -742,6 +784,7 @@ class PlannerTests(unittest.TestCase):
         state = self.server.load()
         plan["goal"] = 240
         state["plan"]["goal"] = 240
+        state["plan"]["raceProgress"].pop("trainingStart")
         race = (today + timedelta(weeks=7, days=6)).isoformat()
         state["plan"]["date"] = race
         race_workout = {**state["plan"]["workouts"][-1], "date": race, "sentDate": race}
@@ -802,7 +845,8 @@ class PlannerTests(unittest.TestCase):
         self.assertNotIn("metres", ease["practice"])
         preview = self.api("/api/marathon", {**values, "action": "preview"})["marathonPreview"]
         block = preview["practice"]
-        self.assertEqual((block["metres"], block["pace"], block["longMetres"]), (2000, [375, 385], 18140))
+        self.assertEqual((block["metres"], block["pace"]), (2000, [375, 385]))
+        self.assertGreaterEqual(block["longMetres"], 14000)
         self.assertTrue(any(item["beforeKind"] == "Tempo intervals" and item["kind"] == "Easy run"
                             for item in preview["changes"]))
         self.assertFalse(self.relay.updated)

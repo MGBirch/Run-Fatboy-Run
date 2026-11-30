@@ -61,10 +61,13 @@ def supported_pace(goal, benchmark):
 def practice_window(plan, day):
     race = parse_date(plan["date"])
     metadata = plan.get("marathon", {})
+    phase = metadata.get("phases", {}).get(monday(day).isoformat())
+    if plan.get("raceProgress", {}).get("trainingStart"):
+        return phase == "race-specific" and (race - day).days >= 21
     in_window = (specific_week("marathon", race, day) is not None
                  if plan.get("raceProgress", {}).get("benchmarks") else
                  race_specific(race, day) if "qualityLevels" in metadata else race - day >= PRACTICE_CUTOFF)
-    return (in_window and plan.get("marathon", {}).get("phases", {}).get(monday(day).isoformat()) == "build")
+    return in_window and phase == "build"
 
 
 def practice_steps(long_metres, practice_metres, pace):

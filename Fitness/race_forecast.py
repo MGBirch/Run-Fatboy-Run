@@ -1,11 +1,13 @@
+from collections import Counter
 from datetime import datetime, timedelta
 from math import ceil
 
-from marathon import current_tempo, group_workouts, long_slot, monday, training_target
+from marathon import current_tempo, group_workouts, long_slot, monday, progressive_schedule
 from marathon_goal import practice_steps
-from marathon_quality import QUALITY_KINDS, as_easy, is_tempo_check, quality_workout, signature, work_steps
+from marathon_quality import (QUALITY_KINDS, as_easy, is_tempo_check, is_tune_up, quality_workout, signature,
+                              work_steps, workout_name)
 from planner import DISTANCES, parse_date, tempo_pace
-from race_profiles import (BENCHMARK_AGE, canonical_distance, original_pace, phase_prescription,
+from race_profiles import (BENCHMARK_AGE, RACE_REPS, canonical_distance, original_pace,
                            practice_range, race_reference, specific_week, weeks_to_race, working_pace)
 from run_review import marathon_step
 
@@ -82,7 +84,7 @@ def session_evidence(state, today, matches, reviews):
         activity_id = matches.get(item["id"])
         run = state["activities"].get(activity_id)
         family = session_family(item)
-        if not run or not family or item["skipped"] or is_tempo_check(item):
+        if not run or not family or item["skipped"] or is_tempo_check(item) or is_tune_up(item):
             continue
         if not today - BENCHMARK_AGE <= parse_date(run["date"]) <= today:
             continue
@@ -131,7 +133,9 @@ def forecast_weeks(plan, today, matches, supported):
                      and not item["skipped"]]
     for week, items in group_workouts(future).items():
         phase = phase_for(plan, week)
-        window = phase == "build" and specific_week(event, race, week) is not None
+        window = phase == "race-specific" or (phase == "build"
+                 and not plan.get("raceProgress", {}).get("trainingStart")
+                 and specific_week(event, race, week) is not None)
         quality = next((item for item in items if session_work(item)), None)
         race_item = quality and session_family(quality) in ("race", "marathon")
         long_run = long_slot(items) if event == "marathon" and window and not race_item else None
@@ -146,7 +150,7 @@ def forecast_weeks(plan, today, matches, supported):
             exposures += 1
             if event == "marathon":
                 block_index = (exposures - 1) // 2
-                projected_metres = min(6000, max(metres if race_item else 0, 2000 + block_index * 1000))
+                projected_metres = min(4000, max(metres if race_item else 0, 2000 + block_index * 1000))
                 conditional_kind = "Marathon-pace practice" if conditional_block else None
             else:
                 projected_metres = metres
@@ -157,7 +161,7 @@ def forecast_weeks(plan, today, matches, supported):
         road.append({"start": week.isoformat(), "phase": "race-specific" if window else phase,
                      "metres": sum(item["metres"] for item in items if item["kind"] != "Race day"),
                      "longMetres": scheduled_long["metres"] if scheduled_long else 0,
-                     "kind": quality["kind"] if quality else None,
+                     "kind": workout_name(quality) if quality else None,
                      "check": bool(quality and is_tempo_check(quality)), "workMetres": metres,
                      "workPace": work[0]["pace"] if work else None, "conditionalKind": conditional_kind,
                      "conditionalPace": projected_pace, "conditionalMetres": projected_metres,
@@ -280,7 +284,8 @@ def adjustment(state, today, matches, evidence, result, weekly):
         return {**result_view, "status": latest["status"], "reason": reason}, []
     family = latest["family"]
     candidate = next((item for item in future if session_family(item) == family and not is_tempo_check(item)
-                      and phase_for(plan, monday(parse_date(item["date"]))) == "build"), None)
+                      and not is_tune_up(item)
+                      and phase_for(plan, monday(parse_date(item["date"]))) in ("build", "race-specific")), None)
     if not candidate:
         return {**result_view, "reason": "There is no comparable build session left to adjust."}, []
     prior = latest["workout"]
@@ -289,10 +294,10 @@ def adjustment(state, today, matches, evidence, result, weekly):
     pace = session_target(prior)
     bound = training_bound(plan, result, weekly, family)
     step_size = 1000 if family == "marathon" else 1
-    level_limit = 6000 if family == "marathon" else 2
+    level_limit = 4000 if family == "marathon" else len(RACE_REPS[plan["event"]]) - 1 if family == "race" else 2
     if family != "marathon" and plan.get("difficulty") == "comfortable":
         level_limit = 1
-    if family == "tempo" and plan.get("difficulty") == "challenging":
+    if family == "tempo" and plan.get("difficulty") == "challenging" and not plan["raceProgress"].get("trainingStart"):
         level_limit = 3
     statuses = [row["status"] for row in comparable]
     completed_week = monday(parse_date(latest["date"])).isoformat()
@@ -360,56 +365,56 @@ def race_outlook(state, today, zone, matches, reviews, excluded):
 
 def revised_schedule(state, today, matches, outlook):
     plan = state["plan"]
-    race = parse_date(plan["date"])
     upcoming = eligible(plan, matches, today)
     if not upcoming:
         raise ValueError("There are no upcoming sessions to refresh.")
-    result = outlook["benchmark"]
-    supported = outlook["supportedPace"]
-    faster = race_reference("10k", result, outlook["weeklyKm"]) if result else None
+    training = [item for item in plan["workouts"] if item["kind"] != "Race day"]
+    active = [item for item in training if not item["skipped"]]
+    metadata = plan.get("raceProgress", {})
+    marathon_baseline = plan.get("marathon", {}).get("baseline", {})
+    pattern = Counter(tuple(sorted(parse_date(item["date"]).weekday() for item in slots))
+                      for slots in group_workouts(training).values())
+    inferred_days = max(pattern, key=lambda days: (pattern[days], len(days)))
+    days = metadata.get("runningDays") or list(inferred_days)
+    start = metadata.get("trainingStart") or min(item["date"] for item in training)
+    weeks = group_workouts(active)
+    reference_week = next((slots for slots in weeks.values() if len(slots) >= len(days)), next(iter(weeks.values())))
+    reference_long = long_slot(reference_week) or max(reference_week, key=lambda item: item["metres"])
+    baseline = {**marathon_baseline,
+                "weekly": marathon_baseline.get("weekly") or metadata.get("weekly")
+                or sum(item["metres"] for item in reference_week) / 1000,
+                "longest": marathon_baseline.get("longest") or metadata.get("longest")
+                or reference_long["metres"] / 1000}
+    benchmark = outlook["benchmark"]
     tempo = current_tempo(plan)
-    if result and not tempo:
-        tempo = tempo_pace(result["metres"] / 1000, result["seconds"] / 60)
-    range_ = practice_range(plan, supported)
-    previous_blocks = [parse_date(item["date"]) for item in plan["workouts"] if marathon_step(item)
-                       and not item["skipped"] and (item["id"] in matches or item["date"] <= today.isoformat())]
-    recent_peak = max((run["metres"] for run in state["activities"].values()
-                      if today - timedelta(days=29) <= parse_date(run["date"]) <= today), default=0)
-    confirmed_long = plan.get("marathon", {}).get("baseline", {}).get("longest", 0) * 1000
-    proposed, new_phases = [], {}
-    for index, (week, slots) in enumerate(group_workouts(upcoming).items()):
-        first, last = week.isoformat(), (week + timedelta(days=6)).isoformat()
-        locked = [item for item in plan["workouts"] if first <= item["date"] <= last and item not in slots
-                  and not item["skipped"] and item["kind"] != "Race day"]
-        already_hard = any(item["kind"] in QUALITY_KINDS or marathon_step(item) for item in locked)
-        phase = phase_for(plan, week)
-        new_phases[first] = phase
-        longest = long_slot(slots)
-        replace_block = (plan["event"] == "marathon" and range_ and longest and longest["metres"] >= 14000
-                         and max(recent_peak, confirmed_long) >= 14000
-                         and not already_hard and phase == "build" and specific_week("marathon", race, week) is not None
-                         and all(abs((parse_date(longest["date"]) - day).days) >= 14 for day in previous_blocks))
-        quality = None if already_hard or replace_block or phase == "taper" else min(
-            (item for item in slots if item is not longest and not conflicts_with_hard_day(plan, item)),
-            key=lambda item: (item["kind"] not in QUALITY_KINDS, item["date"]), default=None)
-        prescription = phase_prescription(plan, parse_date(quality["date"]), phase, index, tempo, range_,
-                                          [faster, faster + 10] if faster else None) if quality else None
-        if quality and prescription:
-            saved = session_target(quality)
-            pace = prescription["pace"]
-            family = "tempo" if prescription.get("check") else prescription["family"]
-            if saved and session_family(quality) == family and (not pace or pace[0] < saved[0]):
-                prescription["pace"] = saved
-        scheduled = training_target(slots, sum(item["metres"] for item in slots) / 1000,
-                                    longest["metres"] / 1000 if longest else 0, longest, quality, prescription, tempo=tempo)
-        if replace_block:
-            row = next(item for item in scheduled if item["id"] == longest["id"])
-            block = marathon_step(longest)
-            pace = block["pace"] if block and block["pace"][0] > range_[0] else range_
-            row["steps"] = practice_steps(row["metres"], block["metres"] if block else 2000, pace)
-            previous_blocks.append(parse_date(row["date"]))
-        proposed.extend(scheduled)
-    return proposed, new_phases
+    if benchmark and not tempo:
+        tempo = tempo_pace(benchmark["metres"] / 1000, benchmark["seconds"] / 60)
+    progression = {"trainingStart": start, "runningDays": days, "longest": baseline["longest"]}
+    schedule_plan = {**plan, "raceProgress": {**metadata, **progression}}
+    proposed, new_phases = progressive_schedule(schedule_plan, active, baseline, tempo, today,
+                                               editable={item["id"] for item in upcoming}, benchmark=benchmark)
+    history = {week: phase for week, phase in phases(plan).items() if week < monday(today).isoformat()}
+    return proposed, {**progression, "phases": {**new_phases, **history}}
+
+
+def refresh_week_changes(original, updated, today):
+    def totals(items):
+        longest = long_slot(items)
+        return sum(item["metres"] for item in items), longest["metres"] if longest else 0
+
+    before, after = (group_workouts([item for item in plan["workouts"]
+                                    if not item["skipped"] and item["kind"] != "Race day"])
+                     for plan in (original, updated))
+    result = []
+    for week, items in after.items():
+        if week < monday(today) or items == before[week]:
+            continue
+        before_metres, before_long = totals(before[week])
+        metres, long_metres = totals(items)
+        result.append({"start": week.isoformat(), "phase": phase_for(updated, week),
+                       "beforeMetres": before_metres, "metres": metres,
+                       "beforeLongMetres": before_long, "longMetres": long_metres})
+    return result
 
 
 def retarget_race_sessions(plan, today, matches, supported):

@@ -15,7 +15,8 @@ const duration = (seconds) => seconds >= 3600
 const qualityKinds = new Set(["Tempo intervals", "Faster intervals", "Race pace intervals"]);
 const workLabels = new Set(["Controlled tempo", "Faster interval", "Race pace interval"]);
 const easyEffortLabels = {easy: "Easy", moderate: "Moderate", hard: "Hard"};
-const workoutName = (workout) => workout.quality?.check ? "Short tempo check" : workout.kind;
+const workoutName = (workout) => workout.quality?.tuneUp ? "Race-pace tune-up"
+  : workout.quality?.check ? "Short tempo check" : workout.kind;
 
 let state;
 let weekStart;
@@ -138,6 +139,12 @@ function workoutSummary(workout) {
     || "controlled tempo effort";
   const target = first.pace ? `at ${paceRange(first.pace)}` : `at ${effort}`;
   return `${repetitions.length} × ${first.metres} m ${target}${recovery}`;
+}
+
+function workoutStepText(step) {
+  const distance = step.metres < 1000 ? `${step.metres} m` : kilometres(step.metres);
+  const target = step.pace ? ` · ${paceRange(step.pace)}` : "";
+  return `${step.label} · ${distance}${target}`;
 }
 
 function syncDetail(workout) {
@@ -387,7 +394,7 @@ function renderWeek(plan) {
   }
 }
 
-const phaseLabels = {base: "Base", build: "Build", easier: "Easier week", taper: "Taper"};
+const phaseLabels = {base: "Base", build: "Build", easier: "Easier week", "race-specific": "Race-specific", taper: "Taper"};
 const decisionLabels = {build: "Build", hold: "Hold", ease: "Ease back"};
 
 function weekLabel(start) {
@@ -476,7 +483,6 @@ function forecastStatus(outlook) {
 }
 
 function showForecastWeeks(container, weeks) {
-  const phaseLabels = {base: "Base", build: "Build", easier: "Easier week", "race-specific": "Race-specific", taper: "Taper"};
   container.replaceChildren();
   for (const week of weeks) {
     const row = appendText(container, "li", "");
@@ -701,6 +707,18 @@ function renderMarathonDialog() {
   byId("marathon-proposal-roadmap").hidden = !outlook && !preview.weeks;
   if (outlook) showForecastWeeks(byId("marathon-proposal-weeks"), outlook.weeks);
   else if (preview.weeks) showTrainingWeeks(byId("marathon-proposal-weeks"), preview.weeks, false);
+  const weekChanges = preview.weekChanges || [];
+  byId("marathon-proposal-week-changes").hidden = !weekChanges.length;
+  const totals = byId("marathon-proposal-week-totals");
+  totals.replaceChildren();
+  for (const week of weekChanges) {
+    const row = appendText(totals, "li", "");
+    appendText(row, "strong", weekLabel(week.start));
+    appendText(row, "span", `${kilometres(week.beforeMetres)} → ${kilometres(week.metres)} training`);
+    if (week.beforeLongMetres || week.longMetres) {
+      appendText(row, "span", `${kilometres(week.beforeLongMetres)} → ${kilometres(week.longMetres)} long run`);
+    }
+  }
   byId("marathon-proposal-adjustments").hidden = !proposedChanges.length;
   byId("marathon-proposal-count").textContent = `${proposedChanges.length} ${proposedChanges.length === 1 ? "changed workout" : "changed workouts"}`;
   const list = byId("marathon-proposal-workouts");
@@ -714,6 +732,15 @@ function renderMarathonDialog() {
     const after = item.practice ? ` (includes ${practiceLabel(item.practice)})`
       : item.easyPace ? ` (${paceRange(item.easyPace)} suggested)` : repDisplay(item.work);
     appendText(row, "span", `${item.beforeKind} ${kilometres(item.beforeMetres)}${before} → ${item.kind} ${kilometres(item.metres)}${after}`);
+    if (item.beforeSteps && item.steps) {
+      const details = appendText(row, "details", "", "conditional-work");
+      appendText(details, "summary", "Workout steps");
+      for (const [title, steps] of [["Current", item.beforeSteps], ["Proposed", item.steps]]) {
+        appendText(details, "strong", title);
+        const list = appendText(details, "ol", "");
+        for (const step of steps) appendText(list, "li", workoutStepText(step));
+      }
+    }
   }
   byId("marathon-apply").querySelector("button").textContent = {new: "Save race plan", upgrade: "Apply workout refresh", weekly: action,
     adjust: "Apply workout change", goal: "Adopt working goal"}[preview.mode];
@@ -724,6 +751,7 @@ function openMarathonDialog(mode) {
   byId("marathon-dialog-error").textContent = "";
   byId("marathon-dialog").showModal();
   byId("marathon-proposal-roadmap").open = mode === "new";
+  byId("marathon-proposal-week-changes").open = mode === "upgrade";
   byId("marathon-proposal-adjustments").open = mode !== "new";
   renderMarathonDialog();
 }
@@ -785,10 +813,7 @@ function showWorkout(workout) {
   if (!easy.hidden) easy.textContent = workoutSummary(workout);
   const steps = byId("steps");
   steps.replaceChildren();
-  for (const step of workout.steps) {
-    const target = step.pace ? ` · ${paceRange(step.pace)}` : "";
-    appendText(steps, "li", `${step.label} · ${step.metres < 1000 ? `${step.metres} m` : kilometres(step.metres)}${target}`);
-  }
+  for (const step of workout.steps) appendText(steps, "li", workoutStepText(step));
   const form = byId("edit-form");
   const matched = state.matches[workout.id];
   reviewActivityId = matched;

@@ -10,7 +10,7 @@ QUALITY_KINDS = {"Tempo intervals", "Faster intervals", "Race pace intervals"}
 KINDS = {"tempo": "Tempo intervals", "intervals": "Faster intervals", "race": "Race pace intervals"}
 LABELS = {"tempo": EFFORT_LABEL, "intervals": INTERVAL_LABEL, "race": RACE_PACE_LABEL}
 TEMPLATES = {"tempo": ((3, 800), (3, 1000), (3, 1200), (2, 2000)),
-             "intervals": ((5, 400), (5, 500), (5, 600))}
+             "intervals": ((4, 400), (5, 400), (5, 500))}
 RECOVERY_METRES = {"tempo": 300, "intervals": 250, "race": 300}
 LEVEL_LIMITS = {"comfortable": {"tempo": 1, "intervals": 1},
                 "balanced": {"tempo": 2, "intervals": 2},
@@ -51,10 +51,15 @@ def quality_prescription(plan, family, today, tempo, reduced=False):
 
 def quality_workout(metres, prescription):
     check = prescription.get("check")
+    tune_up = prescription.get("tuneUp")
     family = "tempo" if check else prescription["family"]
     event = prescription.get("event")
-    templates = ((2, 400), (2, 600)) if check else RACE_REPS[event] if family == "race" else TEMPLATES[family]
-    warmup, cooldown = (1200, 1000) if check else (WARMUP_METRES, COOLDOWN_METRES)
+    if check or tune_up:
+        templates = ((2, 400), (2, 600)) if check else ((2, 400),)
+        warmup, cooldown = 1200, 1000
+    else:
+        templates = RACE_REPS[event] if family == "race" else TEMPLATES[family]
+        warmup, cooldown = WARMUP_METRES, COOLDOWN_METRES
     recovery = RECOVERY_METRES[family]
     for level in range(1 if check else prescription["level"], -1, -1):
         count, rep = templates[level]
@@ -68,6 +73,8 @@ def quality_workout(metres, prescription):
             steps.append(step(LABELS[family], rep, prescription.get("pace")))
         steps.append(step("Cool down", cooldown))
         quality = {"family": family, "check": True} if check else {"family": family, "level": level}
+        if tune_up:
+            quality["tuneUp"] = True
         if event:
             quality["event"] = event
         return {"kind": KINDS[family], "steps": steps, "metres": total, "quality": quality}
@@ -80,6 +87,16 @@ def work_steps(item):
 
 def is_tempo_check(item):
     return item.get("quality", {}).get("check", False)
+
+
+def is_tune_up(item):
+    return item.get("quality", {}).get("tuneUp", False)
+
+
+def workout_name(item):
+    if is_tune_up(item):
+        return "Race-pace tune-up"
+    return "Short tempo check" if is_tempo_check(item) else item["kind"]
 
 
 def weekly_pace_report(plan, week, reviews, synced):
@@ -100,7 +117,7 @@ def weekly_pace_report(plan, week, reviews, synced):
             status = "recorded" if any(rep["status"] != "missing" for rep in recorded) else "pending"
         else:
             status = "missed" if synced else "sync"
-        kind = ("Marathon-pace practice" if block else "Short tempo check" if is_tempo_check(item) else item["kind"])
+        kind = "Marathon-pace practice" if block else workout_name(item)
         sessions.append({"id": item["id"], "date": item["date"], "kind": kind, "status": status, "planned": reps,
                          "recorded": recorded,
                          "effort": result.get("effort") if result else None})
@@ -166,7 +183,7 @@ def progress_quality(state, today, matches, reviews, week, proposed, tempo_insig
         reason = "Keep this session shorter as the taper approaches."
     elif not pace:
         reason = "A pace target and complete Garmin reps are needed to confirm progression."
-    elif level >= max_level(plan, family):
+    elif level >= min(2, max_level(plan, family)):
         reason = "Keep this workout at the highest level for your selected difficulty."
     elif family == "tempo" and tempo_insight == "suggestion":
         reason = "Pace Insights has a pace change to review. Keep the rep distance steady for now."

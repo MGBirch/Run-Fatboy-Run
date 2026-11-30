@@ -4,10 +4,15 @@ from math import ceil
 from planner import DISTANCES, number, parse_date
 
 
-SPECIFIC_WEEKS = {"5k": 2, "10k": 3, "half": 4, "marathon": 5}
+WEEK = timedelta(days=7)
+VOLUME_GROWTH = {"gradual": 0.025, "steady": 0.035, "progressive": 0.05}
+TAPER_FACTORS = {"5k": (0.50,), "10k": (0.75, 0.50), "half": (0.70, 0.45),
+                 "marathon": (0.75, 0.60, 0.45)}
+SPECIFIC_WEEKS = {"5k": 3, "10k": 3, "half": 4, "marathon": 5}
 RACE_REPS = {"5k": ((5, 400), (4, 600), (4, 800)),
              "10k": ((4, 600), (4, 800), (4, 1000)),
-             "half": ((2, 1500), (2, 2000), (2, 2500))}
+             "half": ((2, 1500), (2, 2000), (2, 2500), (2, 3000))}
+LONG_GROWTH_KM = {"5k": 1, "10k": 1, "half": 1.5, "marathon": 2}
 BENCHMARK_AGE = timedelta(weeks=12)
 
 
@@ -15,11 +20,35 @@ def weeks_to_race(race, day):
     return ((race - day).days + day.weekday() - race.weekday()) // 7
 
 
+def taper_factors(event, race):
+    factors = TAPER_FACTORS[event]
+    # For an early-week race, count the days before it as a partial week in addition to the taper.
+    return (*factors, factors[-1]) if race.weekday() < 3 else factors
+
+
 def specific_week(event, race, day):
     remaining = weeks_to_race(race, day)
-    taper_weeks = 3 if event == "marathon" else 2
+    taper_weeks = len(TAPER_FACTORS[event])
     index = taper_weeks + SPECIFIC_WEEKS[event] - 1 - remaining
     return index if 0 <= index < SPECIFIC_WEEKS[event] else None
+
+
+def training_phases(event, start, race, days=None):
+    first = start - timedelta(days=start.weekday())
+    count = weeks_to_race(race, start) + 1
+    taper = min(count, len(taper_factors(event, race)))
+    partial = start.weekday() > min(days or [0])
+    opening = int(partial and count > taper)
+    remaining = count - opening - taper
+    base = min(2, max(0, remaining - 2))
+    middle = ["easier" if index % 4 == 3 else "build" for index in range(remaining - base)]
+    eligible = [index for index, phase in enumerate(middle) if phase == "build"][1:]
+    if event == "marathon":
+        eligible = [index for index in eligible if index >= len(middle) - SPECIFIC_WEEKS[event]]
+    for index in eligible[-SPECIFIC_WEEKS[event]:]:
+        middle[index] = "race-specific"
+    weeks = ["base"] * (opening + base) + middle + ["taper"] * taper
+    return {first + index * WEEK: phase for index, phase in enumerate(weeks)}
 
 
 def canonical_distance(metres):
@@ -69,25 +98,3 @@ def practice_range(plan, supported):
         return None
     pace = max(working_pace(plan) or supported, supported)
     return [pace, pace + 10]
-
-
-def phase_prescription(plan, day, phase, index, tempo, race_pace, faster):
-    if phase == "taper":
-        return None
-    if phase in ("base", "easier"):
-        return {"check": True, "pace": tempo}
-    event = plan["event"]
-    specific = specific_week(event, parse_date(plan["date"]), day)
-    limit = {"comfortable": 1, "balanced": 2, "challenging": 3}[plan.get("difficulty", "balanced")]
-    remaining = weeks_to_race(parse_date(plan["date"]), day)
-    if event == "5k" and 2 <= remaining <= 4:
-        return {"family": "race", "event": event, "level": min(4 - remaining, limit), "pace": race_pace}
-    if specific is not None and event in RACE_REPS:
-        level = max(0, specific - 1) if event == "half" else specific
-        return {"family": "race", "event": event, "level": min(level, limit, 2), "pace": race_pace}
-    family = "intervals" if specific is None and index % 3 == 2 else "tempo"
-    level = max(0, index // 3 - 1)
-    if specific is not None:
-        level = min(level, 1)
-    return {"family": family, "level": min(level, limit, 2),
-            "pace": tempo if family == "tempo" else faster}

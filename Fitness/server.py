@@ -25,11 +25,11 @@ from marathon import (confirmed_baseline, current_tempo, garmin_baseline, marath
                       review_week, synced_date, upgrade_schedule, weekly_schedule)
 from marathon_goal import (PRACTICE_INTERVAL, goal_details, goal_progress, make_benchmark, practice_schedule,
                            practice_window, retain_practice_on_upgrade)
-from marathon_quality import QUALITY_KINDS, is_tempo_check, progress_quality, weekly_pace_report, work_steps
+from marathon_quality import QUALITY_KINDS, is_tempo_check, is_tune_up, progress_quality, weekly_pace_report, work_steps, workout_name
 from pace_insights import future_tempo_workouts, pace_insight, tempo_steps
 from planner import generate, number, parse_date, tempo_pace
-from race_forecast import phase_for, race_outlook, retarget_race_sessions, revised_schedule, session_work
-from race_profiles import BENCHMARK_AGE, benchmark, specific_week, weeks_to_race
+from race_forecast import phase_for, race_outlook, refresh_week_changes, retarget_race_sessions, revised_schedule, session_work
+from race_profiles import BENCHMARK_AGE, benchmark, specific_week, taper_factors, weeks_to_race
 from run_review import PACE_STEP_LABELS, marathon_step, review
 
 
@@ -77,7 +77,7 @@ def daily_schedule(plan, today, matches, *, include_ids=False):
         return result
 
     def summary(item):
-        workout = {"date": item["date"], "kind": "Short tempo check" if is_tempo_check(item) else item["kind"],
+        workout = {"date": item["date"], "kind": workout_name(item),
                    "metres": item["metres"], "completed": item["id"] in matches}
         if include_ids:
             workout["id"] = item["id"]
@@ -264,8 +264,8 @@ class FitnessServer(ThreadingHTTPServer):
             self.save(state)
             return None
         if mode == "upgrade":
-            proposed, new_phases = revised_schedule(state, today, matches, outlook)
-            metadata.update(version=1, phases={**metadata.get("phases", {}), **new_phases})
+            proposed, progression = revised_schedule(state, today, matches, outlook)
+            metadata.update(version=1, **progression)
             proposed = apply_easy_range(proposed, plan.get("marathon", {}).get("easyGuidance", {}).get("range"))
             reason = "Refresh your upcoming workouts using the race phases and current benchmark."
         elif mode == "adjust":
@@ -291,16 +291,22 @@ class FitnessServer(ThreadingHTTPServer):
         remote = {key for key, item in changed.items() if workout_fingerprint(item) != workout_fingerprint(original[key])}
         updated = {**plan, "raceProgress": metadata,
                    "workouts": [changed.get(item["id"], item) for item in plan["workouts"]]}
+        if mode == "upgrade" and plan.get("marathon"):
+            updated["marathon"] = {**plan["marathon"], "phases": metadata["phases"]}
         after, _ = race_outlook({**state, "plan": updated}, today, self.timezone, matches, reviews, excluded)
         token = preview_token(plan, mode, today.isoformat(), outlook, updated)
         if action == "preview":
-            changes = [{"date": item["date"], "kind": item["kind"], "metres": item["metres"],
-                        "beforeKind": original[key]["kind"], "beforeMetres": original[key]["metres"],
+            changes = [{"date": item["date"], "kind": workout_name(item), "metres": item["metres"],
+                        "beforeKind": workout_name(original[key]), "beforeMetres": original[key]["metres"],
                         "beforeWork": session_work(original[key]), "work": session_work(item),
                         "beforePractice": marathon_step(original[key]), "practice": marathon_step(item)}
                        for key, item in changed.items()]
+            if mode == "upgrade":
+                for summary, (key, item) in zip(changes, changed.items()):
+                    summary.update(beforeSteps=original[key]["steps"], steps=item["steps"])
             return {"mode": mode, "token": token, "reason": reason, "event": plan["event"],
-                    "outlook": after, "changes": changes, "willPublish": bool(plan.get("published") and remote)}
+                    "outlook": after, "changes": changes, "willPublish": bool(plan.get("published") and remote),
+                    "weekChanges": refresh_week_changes(plan, updated, today) if mode == "upgrade" else []}
         if action != "apply" or values.get("token") != token:
             raise ValueError("The plan or Garmin evidence changed. Open an updated preview.")
         state["plan"] = updated
@@ -488,22 +494,29 @@ class FitnessServer(ThreadingHTTPServer):
             raise ValueError("Choose a training date between today and race day.")
         if not skipped:
             race = parse_date(plan["date"])
+            phase = phase_for(plan, monday(destination))
+            modern = plan.get("raceProgress", {}).get("trainingStart")
+            tune_up = is_tune_up(item)
             early_5k = plan["event"] == "5k" and weeks_to_race(race, destination) == 4
-            if item["kind"] == "Race pace intervals" and not early_5k and specific_week(plan["event"], race, destination) is None:
+            in_specific = phase == "race-specific" if modern else early_5k or specific_week(plan["event"], race, destination) is not None
+            if tune_up and (phase != "taper" or weeks_to_race(race, destination) != len(taper_factors(plan["event"], race)) - 1
+                            or (race - destination).days < 3):
+                raise ValueError("Choose a day in the first taper week at least three days before race day.")
+            if item["kind"] == "Race pace intervals" and not tune_up and not in_specific:
                 raise ValueError("Choose a race-specific build week for this workout.")
             practice = marathon_step(item)
             metadata = plan.get("marathon", {})
-            if ("qualityLevels" in metadata or plan.get("raceProgress", {}).get("version")) and item["kind"] in QUALITY_KINDS:
-                phase = phase_for(plan, monday(destination))
-                allowed_phases = ("base", "build", "easier") if is_tempo_check(item) else ("build",)
+            if ("qualityLevels" in metadata or plan.get("raceProgress", {}).get("version")) and item["kind"] in QUALITY_KINDS and not tune_up:
+                allowed_phases = ("base", "build", "easier") if is_tempo_check(item) else ("build", "race-specific")
                 if phase not in allowed_phases:
                     if is_tempo_check(item):
                         raise ValueError("Choose a pre-taper week for the short tempo check.")
                     raise ValueError("Choose a build week for this harder workout.")
-                if (item["kind"] == "Faster intervals" and
-                        specific_week(plan["event"], parse_date(plan["date"]), destination) is not None):
+                if item["kind"] == "Faster intervals" and in_specific:
                     raise ValueError("Keep faster intervals in the early build.")
             if practice and not practice_window(plan, destination):
+                if modern:
+                    raise ValueError("Choose a race-specific week before the taper.")
                 raise ValueError("Choose a build-week date at least four weeks before the marathon.")
             for other in plan["workouts"]:
                 if other is item or other["skipped"]:
