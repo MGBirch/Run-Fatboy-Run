@@ -67,7 +67,7 @@ Use **Cancel plan** to return to setup and remove the plan’s upcoming publishe
 
 Create a Garmin Personal API key and set `GARMIN_PERSONAL_API_KEY` alongside your Intervals.icu key. Restart Run Fatboy Run after setting it. The app checks Garmin when you open it and reuses results synced within the past five minutes. **Sync Garmin** requests a fresh check. [Garmin Personal API FAQ](https://developer.garmin.com/gc-developer-program/personal/personal-faq/)
 
-**Today** shows the scheduled workout or the next run on a rest day. **This Week** shows the Monday-to-Sunday calendar and planned and completed distance. Tap a workout to see its steps and publishing status, preview a move or skip, or correct a Garmin match. Completed distance counts Garmin runs on the day you ran them. Choose **No match** to unlink a run. An automatic match requires an unambiguous run of roughly the planned distance on the scheduled date.
+**Today** shows the scheduled workout or the next run on a rest day. **Schedule** shows the Monday-to-Sunday calendar and planned and completed distance. Tap a workout to see its steps and publishing status, preview a move or skip, or correct a Garmin match. Completed distance counts Garmin runs on the day you ran them. Choose **No match** to unlink a run. An automatic match requires an unambiguous run of roughly the planned distance on the scheduled date. Find Garmin sync and training reviews in **Insights**, and race forecasts, benchmarks, and publishing in **Plan**.
 
 Matched runs get an automatic **Run review** with planned and actual distance, recorded time, and average pace. Start your scheduled interval workout on the watch to record its laps and steps. When those steps line up with the plan, the review compares each rep against its pace range and identifies short or missing reps. It shows the whole-run summary if the splits are unavailable. With the Garmin key configured, the server checks every 15 minutes while it is running, including when the app is closed. Set `GARMIN_SYNC_MINUTES=0` to use only app-open and manual sync.
 
@@ -113,6 +113,20 @@ curl --fail http://127.0.0.1:8080/healthz
 tailscale ip -4
 ```
 
-Compose publishes the app on the Pi’s IPv4 addresses, including its LAN and Tailscale addresses. With Tailscale connected on your iPhone, open `http://<Pi-Tailscale-IP>:8080` in Safari using the IP from `tailscale ip -4` and the port from `FITNESS_PORT` if you changed it. Sign in as `runner` and choose **Add to Home Screen → Open as Web App**. The Pi needs to be online while you use Run Fatboy Run. Previously published workouts can still sync when it is offline. [Connecting to Tailscale devices](https://tailscale.com/docs/how-to/connect-to-devices) · [Apple’s web app guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27)
+Compose publishes the app on the Pi’s IPv4 addresses, including its LAN and Tailscale addresses. With Tailscale connected on your iPhone, open `http://<Pi-Tailscale-IP>:8080` in Safari using the IP from `tailscale ip -4` and the port from `FITNESS_PORT` if you changed it. Sign in as `runner`. The Pi needs to be online while you use Run Fatboy Run. Previously published workouts can still sync when it is offline. [Connecting to Tailscale devices](https://tailscale.com/docs/how-to/connect-to-devices)
 
 For updates, run `git pull --ff-only` and `docker compose up -d --build` from the Pi checkout. The `data/` directory persists across rebuilds. To back up the database, stop the app with `docker compose stop`, copy `data/fitness.sqlite` to a private backup location, then run `docker compose start`. To restore, stop the service, save a copy of the current database, place the backup at `data/fitness.sqlite` with the configured ownership, then start the service. To move an existing desktop plan, stop the desktop server and transfer its database privately into the Pi’s `data/` directory before first startup.
+
+## Add Run Fatboy Run to your iPhone Home Screen
+
+Open the planner’s base address in Safari and sign in. Use **Share → Add to Home Screen → Open as Web App**, then tap **Add**. The icon opens the planner on **Today**. [Apple’s web app guide](https://support.apple.com/en-gb/guide/iphone/iphea86e5236/ios)
+
+To see your run or rest day on the Home Screen itself, set up the small Scriptable widget.
+
+1. Generate a widget token on the Pi with `python3 -c 'import secrets; print(secrets.token_hex(32))'`. Set `FITNESS_WIDGET_TOKEN` in `Fitness/.env` to that value and run `docker compose up -d --build` from `Fitness`. This token only reads the widget summary.
+2. Use the Pi’s private Tailscale HTTPS address. If you use the Pi’s HTTP address now, run `tailscale serve --bg http://127.0.0.1:8080` on the Pi. Substitute your `FITNESS_PORT` if it differs. Follow the HTTPS enablement prompt if it appears, then use the `https://…ts.net` address printed by Serve. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+3. Install Scriptable on the iPhone. In Safari, open the planner and go to **Plan → iPhone Home Screen → Scriptable widget script**. Copy the script into a new Scriptable script named **Run Fatboy Run**. The script is also available at `/iphone-widget.js` on your planner. [Scriptable for iPhone](https://apps.apple.com/gb/app/scriptable/id1405459188)
+4. Run the script inside Scriptable and enter the HTTPS address and the widget token. Confirm the preview shows today’s schedule. Run the script again and choose **Change connection** to update either value.
+5. On the Home Screen, add a small **Scriptable** widget. Edit it and select the **Run Fatboy Run** script. Tap the widget to open **Today** in your browser.
+
+Keep Tailscale connected on the iPhone so the widget can reach the Pi. The widget requests updates every 30 minutes and at midnight in `FITNESS_TIMEZONE`. iOS schedules the actual refresh, so check the date shown on the tile if the schedule has changed. [Scriptable refresh behavior](https://scriptable.app/docs/reference/listwidget/#refreshafterdate)

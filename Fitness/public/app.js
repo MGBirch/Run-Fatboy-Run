@@ -1,4 +1,5 @@
 const byId = (id) => document.getElementById(id);
+const trainingTabs = [...byId("training-tabs").querySelectorAll("a")];
 const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const distances = {"5k": "5K", "10k": "10K", half: "Half marathon", marathon: "Marathon"};
 const dateFormat = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", timeZone: "UTC"});
@@ -45,6 +46,26 @@ function announce(message, error = false) {
   const notice = byId("feedback");
   notice.textContent = message;
   notice.classList.toggle("error", error);
+}
+
+function renderTab() {
+  const active = trainingTabs.find((link) => link.hash === location.hash) || trainingTabs[0];
+  for (const link of trainingTabs) {
+    byId(link.getAttribute("aria-controls")).hidden = link !== active;
+    if (link === active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  return byId(active.getAttribute("aria-controls")).querySelector("h1");
+}
+
+function focusHeading(heading) {
+  window.scrollTo(0, 0);
+  heading.focus({preventScroll: true});
+}
+
+function openTab(hash) {
+  if (hash !== location.hash) history.pushState(null, "", hash);
+  focusHeading(renderTab());
 }
 
 async function api(path, values) {
@@ -126,16 +147,20 @@ function syncDetail(workout) {
 }
 
 function renderToday(plan) {
-  const scheduled = plan.workouts.find((item) => item.date === state.today && !item.skipped);
-  const next = plan.workouts.find((item) => item.date > state.today && !item.skipped && !state.matches[item.id]);
-  const workout = scheduled || next;
+  const {date, status, workout: scheduled, nextWorkout} = state.daily;
+  const workout = plan.workouts.find((item) => item.id === (scheduled || nextWorkout)?.id);
   const button = byId("today-open");
+  const dateLabel = byId("today-date");
+  dateLabel.dateTime = date;
+  dateLabel.textContent = fullDate.format(toDate(date));
+  byId("today-workout").textContent = scheduled ? `${scheduled.kind} · ${kilometres(scheduled.metres)}`
+    : status === "finished" ? "Plan finished" : "Rest day";
+  byId("today-summary").textContent = scheduled && workout ? workoutSummary(workout) : nextWorkout
+    ? `Next run · ${dateFormat.format(toDate(nextWorkout.date))} · ${nextWorkout.kind} · ${kilometres(nextWorkout.metres)}`
+    : "No upcoming runs";
+  byId("today-sync").textContent = scheduled && workout ? labelFor(workout) : "";
   button.hidden = !workout;
-  byId("today-heading").textContent = scheduled ? "Today" : "Today is a rest day";
-  byId("today-workout").textContent = workout ? `${scheduled ? "" : `${dateFormat.format(toDate(workout.date))} · `}${workoutName(workout)} · ${kilometres(workout.metres)}` : "No upcoming runs";
-  byId("today-summary").textContent = workout ? workoutSummary(workout) : "";
-  byId("today-sync").textContent = workout ? syncDetail(workout) : "";
-  button.textContent = workout && state.matches[workout.id] ? "View run review" : "View workout";
+  button.textContent = scheduled?.completed ? "View run review" : nextWorkout ? "View next workout" : "View workout";
   button.onclick = workout ? () => showWorkout(workout) : null;
 }
 
@@ -379,8 +404,8 @@ function showTrainingWeeks(container, weeks, openWeek) {
       button.type = "button";
       button.onclick = () => {
         weekStart = week.start;
-        render();
-        byId("week-label").scrollIntoView({block: "start"});
+        renderWeek(state.plan);
+        openTab("#schedule");
       };
     } else {
       appendText(row, "strong", date);
@@ -475,6 +500,13 @@ function showForecastWeeks(container, weeks) {
 
 function renderMarathonGoal() {
   const goal = state.raceOutlook;
+  const review = goal?.recommendation;
+  byId("race-adjustment").hidden = !review;
+  byId("race-adjustment-preview").hidden = !review?.available;
+  if (review) {
+    const date = dateFormat.format(toDate(review.date));
+    byId("race-adjustment-reason").textContent = `${date} · ${review.kind}. ${review.reason}`;
+  }
   byId("marathon-goal").hidden = !goal;
   if (!goal) return;
   showForecastMetrics(byId("race-forecast-metrics"), goal);
@@ -486,13 +518,6 @@ function renderMarathonGoal() {
     byId("race-target-heading").textContent = alert.dismissed ? "Working goal kept" : "Goal looks out of reach";
     byId("race-target-alternative").textContent = `Suggested working goal ${pace(alert.pace)}/km · ${duration(alert.seconds)} finish`;
     byId("race-target-keep").hidden = alert.dismissed;
-  }
-  const review = goal.recommendation;
-  byId("race-adjustment").hidden = !review;
-  byId("race-adjustment-preview").hidden = !review?.available;
-  if (review) {
-    const date = dateFormat.format(toDate(review.date));
-    byId("race-adjustment-reason").textContent = `${date} · ${review.kind}. ${review.reason}`;
   }
   const benchmark = goal.benchmark;
   const benchmarkText = benchmark
@@ -572,7 +597,7 @@ function renderWeeklyPace(sessions) {
   }
 }
 
-function renderMarathon(plan, currentWeek) {
+function renderMarathon(plan) {
   renderMarathonGoal();
   renderEasyPace();
   const runningMarathon = plan.event === "marathon" && plan.date > state.today;
@@ -586,7 +611,7 @@ function renderMarathon(plan, currentWeek) {
     showTrainingWeeks(byId("marathon-roadmap-list"), summary.weeks, true);
   }
   const review = state.weeklyReview;
-  byId("weekly-review").hidden = !review || !currentWeek;
+  byId("weekly-review").hidden = !review;
   if (!review) return;
   byId("weekly-review-dates").textContent = weekLabel(review.start);
   renderWeeklyPace(review.paceSessions || []);
@@ -722,6 +747,7 @@ function render() {
   if (marathonSetup) renderGarminBaseline("setup");
   renderMarathonDialog();
   if (!plan || setupOpen) return;
+  renderTab();
 
   byId("race-title").textContent = plan.name;
   byId("race-meta").textContent = `${distances[plan.event]} · ${fullDate.format(toDate(plan.date))}`;
@@ -742,7 +768,7 @@ function render() {
   renderToday(plan);
   renderInsight();
   renderWeek(plan);
-  renderMarathon(plan, weekStart === monday(state.today));
+  renderMarathon(plan);
   renderGarmin();
 }
 
@@ -988,6 +1014,8 @@ submit(byId("marathon-apply"), async () => {
     setupOpen = false;
     weekStart = null;
     suggestion = null;
+    history.replaceState(null, "", "#today");
+    requestAnimationFrame(() => focusHeading(byId("today-heading")));
   }
   announce({new: "Race plan saved.", upgrade: "Upcoming workouts refreshed.",
     weekly: marathonPreview.changes?.length ? "Next week updated." : "Weekly check-in saved.",
@@ -1020,6 +1048,8 @@ submit(byId("cancel-form"), async () => {
       setupOpen = false;
       weekStart = null;
       suggestion = null;
+      history.replaceState(null, "", "#today");
+      requestAnimationFrame(() => focusHeading(byId("setup-heading")));
     }
   }
 });
@@ -1194,21 +1224,32 @@ byId("garmin-sync").addEventListener("click", () => syncGarmin(false));
 for (const id of ["setup-sync-garmin", "upgrade-sync-garmin", "weekly-review-sync"]) {
   byId(id).addEventListener("click", (event) => syncGarmin(false, event.currentTarget));
 }
+for (const link of trainingTabs) {
+  link.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openTab(link.hash);
+  });
+}
+window.addEventListener("hashchange", () => {
+  if (state?.plan && !setupOpen) focusHeading(renderTab());
+});
 byId("setup-toggle").addEventListener("click", () => {
   byId("manage-plan").open = false;
   setupOpen = true;
   render();
+  focusHeading(byId("setup-heading"));
 });
-byId("setup-back").addEventListener("click", () => { setupOpen = false; render(); });
+byId("setup-back").addEventListener("click", () => {
+  setupOpen = false;
+  render();
+  focusHeading(renderTab());
+});
 byId("previous").addEventListener("click", () => { weekStart = shiftDate(weekStart, -7); render(); });
 byId("next").addEventListener("click", () => { weekStart = shiftDate(weekStart, 7); render(); });
 byId("this-week").addEventListener("click", () => { weekStart = monday(state.today); render(); });
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncGarmin(true);
-});
-
-window.setInterval(async () => {
-  if (!state?.plan || !state.garminConfigured || document.hidden || busy || setupOpen || document.querySelector("dialog[open]")) return;
+async function refreshState() {
+  if (!state?.plan || document.hidden || busy || setupOpen || document.querySelector("dialog[open]")) return;
   busy = true;
   try {
     await api("state");
@@ -1219,7 +1260,14 @@ window.setInterval(async () => {
     busy = false;
   }
   render();
-}, 60_000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (state?.garminConfigured) syncGarmin(true);
+  else refreshState();
+});
+window.setInterval(refreshState, 60_000);
 
 api("state").then(() => {
   planForm.elements.date.min = state.today;

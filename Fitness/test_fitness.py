@@ -298,9 +298,11 @@ class PlannerTests(unittest.TestCase):
         self.server.shutdown()
         self.thread.join()
 
-    def api(self, path, data=None, expected=200, auth=True):
+    def api(self, path, data=None, expected=200, auth=True, authorization=None):
         headers = {"Content-Type": "application/json", "X-Fitness-Request": "1"}
-        if auth:
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        elif auth:
             headers["Authorization"] = "Basic " + b64encode(b"runner:fixture-password").decode()
         request = Request(self.base + path, None if data is None else json.dumps(data).encode(), headers)
         try:
@@ -337,6 +339,65 @@ class PlannerTests(unittest.TestCase):
         manifest = json.loads(self.api("/manifest.webmanifest"))
         self.assertEqual((manifest["id"], manifest["name"], manifest["short_name"]), ("/", "Run Fatboy Run", "Run Fatboy Run"))
         self.assertIn(b"renderWeek", self.api("/app.js"))
+        self.assertIn(b"Script.setWidget", self.api("/iphone-widget.js"))
+
+    def test_widget_token_only_reads_the_daily_summary(self):
+        authorization = "Bearer widget-fixture"
+        path = "/api/widget/today"
+        self.api(path, expected=404, authorization=authorization)
+        self.server.widget_token = "widget-fixture"
+        self.api(path, expected=401, auth=False)
+        self.api(path, expected=401, authorization="Bearer wrong")
+        self.api(path, expected=401)
+        self.api(path, {}, expected=401, authorization=authorization)
+        self.api("/api/state", expected=401, authorization=authorization)
+        self.api("/api/edit", {}, expected=401, authorization=authorization)
+        summary = self.api(path, authorization=authorization)
+        self.assertEqual(summary["status"], "no_plan")
+        self.assertEqual(set(summary), {"date", "status", "workout", "nextWorkout", "nextMidnight"})
+
+    def test_widget_follows_schedule_changes_and_the_training_date(self):
+        self.today = date(2026, 3, 28)
+        self.server.today = lambda: self.today
+        self.server.widget_token = "widget-fixture"
+        self.seed_plan()
+
+        def check(status, item=None, completed=False):
+            before = self.server.load()
+            summary = self.api("/api/widget/today", authorization="Bearer widget-fixture")
+            daily = self.api("/api/state")["daily"]
+            self.assertEqual(summary["date"], self.today.isoformat())
+            self.assertEqual(summary["status"], status)
+            field = "workout" if status == "workout" else "nextWorkout"
+            if item:
+                self.assertEqual(daily[field].pop("id"), item["id"])
+                self.assertEqual(summary[field], {"date": item["date"], "kind": item["kind"],
+                                                  "metres": item["metres"], "completed": completed})
+            midnight = summary.pop("nextMidnight")
+            self.assertEqual(summary, daily)
+            self.assertEqual(self.server.load(), before)
+            return midnight
+
+        self.assertEqual(check("rest", self.tempo), "2026-03-29T00:00:00+00:00")
+        self.today += timedelta(days=1)
+        self.assertEqual(check("workout", self.tempo), "2026-03-30T00:00:00+01:00")
+        values = {"planId": "plan", "id": self.tempo["id"], "date": self.tempo["date"], "skipped": True}
+        self.api("/api/edit", values)
+        check("rest", self.long)
+
+        destination = self.today + timedelta(days=8)
+        self.api("/api/edit", {**values, "date": destination.isoformat(), "skipped": False})
+        check("rest", self.long)
+        self.today = destination
+        moved = {**self.tempo, "date": destination.isoformat()}
+        check("workout", moved)
+        state = self.server.load()
+        state["activities"]["completed"] = self.run_activity("completed", moved["metres"], moved["date"])
+        self.server.save(state)
+        check("workout", moved, completed=True)
+
+        self.today = date.fromisoformat(state["plan"]["date"]) + timedelta(days=1)
+        check("finished")
 
     def test_race_preview_alert_acknowledgement_and_working_goal_approval(self):
         start = date(2026, 11, 30)

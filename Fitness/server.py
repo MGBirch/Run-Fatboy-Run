@@ -2,7 +2,7 @@ import argparse
 from base64 import b64decode
 from binascii import Error as Base64Error
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from hashlib import sha256
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,6 +40,7 @@ ASSETS = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/icon.png": ("icon.png", "image/png"),
+    "/iphone-widget.js": ("iphone-widget.js", "text/plain; charset=utf-8"),
 }
 INTERVAL_TITLE = re.compile(r"\b(?:intervals?|reps?|repeats?)\b|\b\d+\s*[x×]\s*\d", re.IGNORECASE)
 EFFORT_KINDS = {"Easy run", "Long run"} | QUALITY_KINDS
@@ -69,11 +70,39 @@ def manual_pace_seconds(value):
     return pace
 
 
+def daily_schedule(plan, today, matches, *, include_ids=False):
+    date = today.isoformat()
+    result = {"date": date, "status": "no_plan", "workout": None, "nextWorkout": None}
+    if not plan:
+        return result
+
+    def summary(item):
+        workout = {"date": item["date"], "kind": "Short tempo check" if is_tempo_check(item) else item["kind"],
+                   "metres": item["metres"], "completed": item["id"] in matches}
+        if include_ids:
+            workout["id"] = item["id"]
+        return workout
+
+    workouts = [item for item in plan["workouts"] if not item["skipped"]]
+    scheduled = next((item for item in workouts if item["date"] == date), None)
+    if scheduled:
+        result.update(status="workout", workout=summary(scheduled))
+        return result
+
+    upcoming = min((item for item in workouts if item["date"] > date and item["id"] not in matches),
+                   key=lambda item: item["date"], default=None)
+    result["status"] = "finished" if date > plan["date"] and not upcoming else "rest"
+    if upcoming:
+        result["nextWorkout"] = summary(upcoming)
+    return result
+
+
 class FitnessServer(ThreadingHTTPServer):
-    def __init__(self, address, database, timezone, password, intervals, garmin=None):
+    def __init__(self, address, database, timezone, password, intervals, garmin=None, *, widget_token=""):
         self.database = database
         self.timezone = timezone
         self.password = password
+        self.widget_token = widget_token
         self.intervals = intervals
         self.garmin = garmin
         self.garmin_lock = Lock()
@@ -84,6 +113,12 @@ class FitnessServer(ThreadingHTTPServer):
 
     def today(self):
         return datetime.now(self.timezone).date()
+
+    def widget_today(self):
+        state = self.load()
+        today = self.today()
+        midnight = datetime.combine(today + timedelta(days=1), time.min, self.timezone)
+        return {**daily_schedule(state["plan"], today, matched_runs(state)), "nextMidnight": midnight.isoformat()}
 
     def load(self):
         with closing(sqlite3.connect(self.database)) as db:
@@ -149,6 +184,7 @@ class FitnessServer(ThreadingHTTPServer):
                    if needs_publish(item, workout_fingerprint(item))] if plan else []
         return {"plan": state["plan"], "cleanupPending": len(state["retired"]),
                 "connected": self.intervals is not None, "today": today.isoformat(),
+                "daily": daily_schedule(plan, today, matches, include_ids=True),
                 "pendingWorkouts": pending,
                 "garminBaseline": garmin_baseline(state, today, self.timezone),
                 "marathonSummary": marathon_summary(plan["workouts"], plan["marathon"])
@@ -848,6 +884,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.json(200, {"status": "ok"})
             return
+        if path == "/api/widget/today":
+            token = self.server.widget_token
+            if not token:
+                self.json(404, {"error": "The Home Screen widget is disabled."})
+            elif not compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):
+                self.json(401, {"error": "A valid widget token is required."})
+            else:
+                self.json(200, self.server.widget_today())
+            return
         if not self.authorized():
             return
         if path == "/api/state":
@@ -957,8 +1002,10 @@ def main():
         parser.error("GARMIN_SYNC_MINUTES must be 0 or a whole number of at least 5.")
     args.database.parent.mkdir(parents=True, exist_ok=True)
     timezone = ZoneInfo(os.environ.get("FITNESS_TIMEZONE", "Europe/London"))
+    widget_token = os.environ.get("FITNESS_WIDGET_TOKEN", "").strip()
     with FitnessServer((args.host, args.port), args.database, timezone, password,
-                       Intervals(key) if key else None, Garmin(garmin_key) if garmin_key else None) as server:
+                       Intervals(key) if key else None, Garmin(garmin_key) if garmin_key else None,
+                       widget_token=widget_token) as server:
         stop = Event()
         if garmin_key and garmin_sync_minutes:
             Thread(target=server.background_sync, args=(stop, garmin_sync_minutes), daemon=True).start()
