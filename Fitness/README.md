@@ -110,9 +110,9 @@ docker compose config --quiet
 docker compose up -d --build
 docker compose ps
 curl --fail http://127.0.0.1:8080/healthz
-sudo tailscale serve --bg http://127.0.0.1:8080
+tailscale ip -4
 ```
 
-Follow any Tailscale prompts to enable HTTPS. Open the private address printed by Serve in iPhone Safari, sign in as `runner`, and choose **Add to Home Screen → Open as Web App**. Test on mobile data with Tailscale connected. The Pi needs to be online while you use Run Fatboy Run. Previously published workouts can still sync when it is offline. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Apple’s web app guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27)
+Compose publishes the app on the Pi’s IPv4 addresses, including its LAN and Tailscale addresses. With Tailscale connected on your iPhone, open `http://<Pi-Tailscale-IP>:8080` in Safari using the IP from `tailscale ip -4` and the port from `FITNESS_PORT` if you changed it. Sign in as `runner` and choose **Add to Home Screen → Open as Web App**. The Pi needs to be online while you use Run Fatboy Run. Previously published workouts can still sync when it is offline. [Connecting to Tailscale devices](https://tailscale.com/docs/how-to/connect-to-devices) · [Apple’s web app guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27)
 
 For updates, run `git pull --ff-only` and `docker compose up -d --build` from the Pi checkout. The `data/` directory persists across rebuilds. To back up the database, stop the app with `docker compose stop`, copy `data/fitness.sqlite` to a private backup location, then run `docker compose start`. To restore, stop the service, save a copy of the current database, place the backup at `data/fitness.sqlite` with the configured ownership, then start the service. To move an existing desktop plan, stop the desktop server and transfer its database privately into the Pi’s `data/` directory before first startup.
