@@ -7,6 +7,14 @@ from zlib import error as ZipDecodeError
 
 MAX_FIT_BYTES = 16 * 1024 * 1024
 EFFORT_LABEL = "Controlled tempo"
+INTERVAL_LABEL = "Faster interval"
+MARATHON_PACE_LABEL = "Marathon pace practice"
+RACE_PACE_LABEL = "Race pace interval"
+PACE_STEP_LABELS = {EFFORT_LABEL, INTERVAL_LABEL, MARATHON_PACE_LABEL, RACE_PACE_LABEL}
+
+
+def marathon_step(workout):
+    return next((step for step in workout["steps"] if step["label"] == MARATHON_PACE_LABEL), None)
 
 
 def numeric(value, minimum=0):
@@ -62,33 +70,40 @@ def decode_workout_splits(data):
     return {"planned": [distances[index] for index in range(len(distances))], "actual": actual}
 
 
+def review_split(step, lap):
+    target = step["pace"]
+    if not lap or not lap["metres"]:
+        return {"status": "missing", "target": target}
+    pace = round(lap["seconds"] * 1000 / lap["metres"])
+    status = "recorded"
+    if lap["metres"] < step["metres"] * 0.9:
+        status = "short"
+    elif target:
+        status = "fast" if pace < target[0] else "slow" if pace > target[1] else "in_range"
+    return {"status": status, "target": target, "pace": pace, "metres": round(lap["metres"])}
+
+
 def review(workout, activity, evidence):
     result = {
         "plannedMetres": workout["metres"], "actualMetres": activity["metres"],
         "seconds": activity["seconds"], "averagePace": round(activity["seconds"] * 1000 / activity["metres"]),
     }
-    efforts = [(index, step) for index, step in enumerate(workout["steps"]) if step["label"] == EFFORT_LABEL]
+    efforts = [(index, step) for index, step in enumerate(workout["steps"]) if step["label"] in PACE_STEP_LABELS]
     if not efforts:
         return result
-    result["plannedReps"] = len(efforts)
-    if (not evidence or len(evidence["planned"]) != len(workout["steps"])
-            or any(abs(metres - step["metres"]) > 5 for metres, step in zip(evidence["planned"], workout["steps"]))):
-        return result
-
+    matching_steps = evidence and len(evidence["planned"]) == len(workout["steps"]) and all(
+        abs(metres - step["metres"]) <= 5 for metres, step in zip(evidence["planned"], workout["steps"])
+    )
+    laps = evidence["actual"] if matching_steps else {}
     reps = []
     for index, step in efforts:
-        lap = evidence["actual"].get(str(index))
-        target = step["pace"]
-        if not lap or not lap["metres"]:
-            reps.append({"status": "missing", "target": target})
-            continue
-        pace = round(lap["seconds"] * 1000 / lap["metres"])
-        status = "recorded"
-        if lap["metres"] < step["metres"] * 0.9:
-            status = "short"
-        elif target:
-            status = "fast" if pace < target[0] else "slow" if pace > target[1] else "in_range"
-        reps.append({"status": status, "target": target, "pace": pace, "metres": round(lap["metres"])})
+        split = review_split(step, laps.get(str(index)))
+        if step["label"] == MARATHON_PACE_LABEL:
+            result["marathonBlock"] = {"plannedMetres": step["metres"], **split}
+        else:
+            reps.append(split)
+    if reps:
+        result["plannedReps"] = len(reps)
     if any(rep["status"] != "missing" for rep in reps):
         result["reps"] = reps
     return result

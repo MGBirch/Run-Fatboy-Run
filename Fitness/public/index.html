@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111318">
-  <title>Fitness · Race planner</title>
+  <meta name="apple-mobile-web-app-title" content="Run Fatboy Run">
+  <title>Run Fatboy Run</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icon.png">
   <link rel="stylesheet" href="/style.css">
@@ -12,8 +13,8 @@
 </head>
 <body>
   <header class="top"><div class="shell top-inner">
-    <a class="brand" href="/"><span class="mark" aria-hidden="true">///</span> Fitness</a>
-    <button type="button" id="setup-toggle" class="quiet" hidden>New plan</button>
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">///</span> Run Fatboy Run</a>
+    <button type="button" id="setup-back" class="quiet" hidden>Back to plan</button>
   </div></header>
   <main class="shell">
     <div id="feedback" role="status" aria-live="polite"></div>
@@ -32,10 +33,20 @@
         </div></fieldset>
         <fieldset><legend>Current training</legend><div class="fields">
           <label>Recent weekly distance (km) <input name="weekly" type="number" min="1" max="200" step="0.1" required placeholder="e.g. 20"></label>
-          <label>Longest recent run (km) <input name="longest" type="number" min="1" step="0.1" required placeholder="e.g. 8"></label>
+          <label>Longest recent run (km) <input name="longest" type="number" min="1" max="200" step="0.1" required placeholder="e.g. 8"></label>
           <label>Recent race distance (km) <input name="recentKm" type="number" min="3" max="42.2" step="0.01" placeholder="Optional"></label>
           <label>Recent race time (minutes) <input name="recentMinutes" type="number" min="8" max="900" step="0.01" placeholder="Optional"></label>
-        </div></fieldset>
+          <label>Race or time trial date <input name="recentDate" type="date" aria-describedby="benchmark-date-hint">
+            <small class="hint" id="benchmark-date-hint">Use a continuous race or time trial from the past 12 weeks for a forecast.</small></label>
+        </div>
+          <div class="training-baseline" id="marathon-setup" hidden>
+            <p id="setup-baseline" class="hint"></p>
+            <div class="insight-actions">
+              <button id="setup-use-garmin" type="button" class="quiet">Use Garmin history</button>
+              <button id="setup-sync-garmin" type="button" class="quiet">Sync Garmin</button>
+            </div>
+          </div>
+        </fieldset>
         <fieldset><legend>Running days</legend><p class="hint">Choose three to six days and pick a long-run day.</p>
           <div class="days" id="running-days"></div>
           <label class="long-day">Long-run day <select name="longDay" id="long-day"></select></label>
@@ -44,17 +55,94 @@
           <label>Volume <select name="volume"><option value="gradual">Gradual</option><option value="steady" selected>Steady</option><option value="progressive">Progressive</option></select></label>
           <label>Difficulty <select name="difficulty"><option value="comfortable">Comfortable</option><option value="balanced" selected>Balanced</option><option value="challenging">Challenging</option></select></label>
         </div></fieldset>
-        <button type="submit" class="primary">Generate plan</button>
+        <button id="generate-plan" type="submit" class="primary">Preview race plan</button>
       </form>
     </section>
     <section id="calendar" hidden aria-labelledby="race-title">
       <div class="overview">
         <div><p class="race-meta" id="race-meta"></p><h1 id="race-title"></h1><p id="race-goal"></p></div>
         <div class="plan-actions">
-          <form id="publish-form"><button type="submit" class="primary">Publish plan</button><p id="publish-status" class="hint"></p></form>
-          <form id="cancel-form"><button type="submit" class="quiet danger">Cancel plan</button></form>
+          <details class="manage-plan" id="manage-plan"><summary>Manage plan</summary>
+            <button type="button" id="setup-toggle" class="quiet">New plan</button>
+            <button type="button" id="race-upgrade" class="quiet" hidden>Preview workout refresh</button>
+            <button type="button" id="marathon-upgrade" class="quiet" hidden>Rebuild marathon mileage</button>
+            <form id="cancel-form"><button type="submit" class="quiet danger">Cancel plan</button></form>
+          </details>
         </div>
       </div>
+      <section class="panel today-panel" aria-labelledby="today-heading">
+        <div>
+          <h2 id="today-heading">Today</h2>
+          <p id="today-workout" class="today-workout"></p>
+          <p id="today-summary"></p>
+          <p id="today-sync" class="hint"></p>
+        </div>
+        <div class="plan-actions">
+          <button id="today-open" type="button" class="quiet">View workout</button>
+          <form id="publish-form"><button type="submit" class="primary">Publish plan</button><p id="publish-status" class="hint"></p></form>
+        </div>
+      </section>
+      <section id="marathon-goal" class="panel marathon-panel" aria-labelledby="marathon-goal-heading" hidden>
+        <h2 id="marathon-goal-heading">Race forecast</h2>
+        <dl class="review-metrics" id="race-forecast-metrics"></dl>
+        <p id="marathon-goal-reason"></p>
+        <section id="race-target-alert" aria-labelledby="race-target-heading" hidden>
+          <h3 id="race-target-heading">Goal looks out of reach</h3>
+          <p id="race-target-alternative"></p>
+          <div class="insight-actions">
+            <button type="button" class="quiet" id="race-target-adopt">Preview suggested goal</button>
+            <button type="button" class="quiet" id="race-target-keep">Keep goal</button>
+          </div>
+        </section>
+        <details id="race-forecast-roadmap">
+          <summary>Week-by-week race progression</summary>
+          <ol id="race-forecast-weeks" class="training-list"></ol>
+        </details>
+        <section id="race-adjustment" aria-labelledby="race-adjustment-heading" hidden>
+          <h3 id="race-adjustment-heading">Latest workout review</h3>
+          <p id="race-adjustment-reason" role="status"></p>
+          <button type="button" class="quiet" id="race-adjustment-preview" hidden>Preview workout change</button>
+        </section>
+        <p id="marathon-goal-benchmark" class="hint"></p>
+        <details id="goal-benchmark-details">
+          <summary>Add or update a benchmark</summary>
+          <form id="goal-benchmark-form" class="training-form">
+            <label>Result source <select name="source">
+              <option value="manual">Enter a race result</option>
+              <option value="garmin">Garmin activity</option>
+            </select></label>
+            <div id="goal-benchmark-manual" class="fields">
+              <label>Distance <select name="distance">
+                <option value="5k">5K</option><option value="10k">10K</option><option value="half">Half marathon</option><option value="marathon">Marathon</option>
+              </select></label>
+              <label>Result date <input name="date" type="date" required></label>
+              <label>Finish time in minutes <input name="minutes" type="number" min="8" max="900" step="0.01" required></label>
+            </div>
+            <div id="goal-benchmark-garmin" class="training-form" hidden>
+              <label>Race or time trial <select name="activityId" required disabled></select></label>
+              <label class="check"><input name="continuous" type="checkbox" required disabled> This recording contains only the continuous race or time trial.</label>
+            </div>
+            <label id="forecast-weekly-input" hidden>Typical recent weekly distance (km)
+              <input name="weekly" type="number" min="1" max="200" step="0.1" placeholder="Used when Garmin history is unavailable"></label>
+            <button class="quiet" type="submit">Save benchmark</button>
+            <p id="goal-benchmark-status" role="status"></p>
+          </form>
+        </details>
+      </section>
+      <section id="pace-insights" class="panel insight-panel" aria-labelledby="insights-heading">
+        <h2 id="insights-heading">Pace Insights</h2>
+        <p id="insights-status"></p>
+        <ol id="insights-evidence" hidden></ol>
+        <form id="insight-form" class="insight-actions" hidden>
+          <button class="primary" name="decision" value="accept_insight" type="submit">Apply pace change</button>
+          <button class="quiet" name="decision" value="dismiss_insight" type="submit">Dismiss</button>
+        </form>
+      </section>
+      <details id="marathon-roadmap" class="panel marathon-panel" hidden>
+        <summary id="marathon-peak">Marathon progression</summary>
+        <p id="marathon-peak-reason" class="hint"></p>
+        <ol id="marathon-roadmap-list" class="training-list" aria-label="Planned training weeks"></ol>
+      </details>
       <div class="week-bar"><div><h2 id="week-label">This Week</h2><p class="hint" id="week-dates"></p></div>
         <div class="week-nav"><button type="button" class="quiet" id="previous">Previous</button><button type="button" class="quiet" id="this-week">This Week</button><button type="button" class="quiet" id="next">Next</button></div>
       </div>
@@ -63,6 +151,59 @@
         <div><span>Completed</span><strong id="week-completed"></strong></div>
       </div>
       <ol id="workouts" class="workouts" aria-label="Daily schedule"></ol>
+      <details id="easy-pace-settings" class="panel marathon-panel" hidden>
+        <summary>Easy pace</summary>
+        <p id="easy-pace-status"></p>
+        <p class="hint">Keep the effort conversational. Slow down if talking becomes difficult.</p>
+        <form id="easy-pace-start" class="training-form">
+          <label>Starting pace in min/km <input type="text" name="pace" placeholder="e.g. 5:50" required></label>
+          <button class="quiet" type="submit">Save starting pace</button>
+        </form>
+        <form id="easy-pace-suggestion" class="training-form" hidden>
+          <button class="quiet" type="submit"></button>
+        </form>
+        <form id="easy-pace-history" class="training-form" hidden>
+          <label>Recent Garmin run <select name="activityId" required></select></label>
+          <div class="insight-actions">
+            <button class="quiet" type="submit" name="mark" value="confirmed">Confirm easy run</button>
+            <button class="quiet" type="submit" name="mark" value="excluded">Exclude from trend</button>
+          </div>
+        </form>
+        <p id="easy-pace-feedback" role="status"></p>
+      </details>
+      <section id="weekly-review" class="panel marathon-panel" aria-labelledby="weekly-review-heading" hidden>
+        <h2 id="weekly-review-heading">Weekly review</h2>
+        <p id="weekly-review-dates" class="hint"></p>
+        <dl class="review-metrics weekly-review-metrics">
+          <div><dt>Planned</dt><dd id="weekly-planned"></dd></div>
+          <div><dt>Completed</dt><dd id="weekly-actual"></dd></div>
+          <div><dt>Longest run</dt><dd id="weekly-longest"></dd></div>
+        </dl>
+        <p id="weekly-review-status" role="status"></p>
+        <section aria-labelledby="weekly-pace-heading" class="training-form">
+          <h3 id="weekly-pace-heading">Pace review</h3>
+          <p id="weekly-pace-empty" class="hint">No paced session scheduled for this week.</p>
+          <ol id="weekly-pace-sessions" class="training-list"></ol>
+        </section>
+        <button id="weekly-review-sync" type="button" class="quiet" hidden>Sync Garmin</button>
+        <form id="weekly-review-form" class="training-form" hidden>
+          <label>How did you recover?
+            <select name="recovery" required>
+              <option value="">Choose how you felt</option>
+              <option value="recovered">Recovered well</option>
+              <option value="extra_recovery">Needed extra recovery</option>
+            </select>
+          </label>
+          <label>Did you miss planned runs?
+            <select name="missedReason">
+              <option value="">None</option>
+              <option value="schedule">Yes, a scheduling conflict</option>
+              <option value="other">Yes, another reason</option>
+            </select>
+          </label>
+          <button class="quiet" type="submit">Preview next week</button>
+        </form>
+      </section>
       <section class="panel garmin-panel" aria-labelledby="garmin-heading">
         <div class="garmin-header"><div><h2 id="garmin-heading">Garmin activity</h2><p id="garmin-status" class="hint" role="status"></p></div>
           <button id="garmin-sync" class="quiet" type="button">Sync Garmin</button></div>
@@ -95,9 +236,60 @@
       </section>
     </section>
   </main>
+  <dialog id="marathon-dialog" aria-labelledby="marathon-dialog-title">
+    <form method="dialog" class="dialog-close"><button class="quiet">Close</button></form>
+    <h2 id="marathon-dialog-title"></h2>
+    <form id="upgrade-form" class="training-form" hidden>
+      <p>Your existing training dates stay in place. Confirm the starting mileage for your remaining weeks.</p>
+      <p id="upgrade-baseline" class="hint"></p>
+      <div class="insight-actions">
+        <button id="upgrade-use-garmin" type="button" class="quiet">Use Garmin history</button>
+        <button id="upgrade-sync-garmin" type="button" class="quiet">Sync Garmin</button>
+      </div>
+      <div class="fields">
+        <label>Recent weekly distance (km) <input name="weekly" type="number" min="1" max="200" step="0.1" required></label>
+        <label>Longest recent run (km) <input name="longest" type="number" min="1" max="200" step="0.1" required></label>
+      </div>
+      <button class="quiet" type="submit">Preview remaining weeks</button>
+    </form>
+    <section id="marathon-proposal" hidden>
+      <p id="marathon-proposal-summary"></p>
+      <dl class="review-metrics" id="race-preview-metrics" hidden></dl>
+      <p id="race-preview-status" hidden></p>
+      <p id="marathon-proposal-practice" hidden></p>
+      <section id="marathon-proposal-easy" hidden aria-labelledby="marathon-easy-heading">
+        <h3 id="marathon-easy-heading">Easy pace</h3>
+        <p id="marathon-easy-range"></p>
+        <p id="marathon-easy-reason" class="hint"></p>
+        <ol id="marathon-easy-evidence" class="training-list"></ol>
+      </section>
+      <section id="marathon-proposal-quality" hidden aria-labelledby="marathon-quality-heading">
+        <h3 id="marathon-quality-heading"></h3>
+        <p id="marathon-quality-reason"></p>
+        <ol id="marathon-quality-evidence" class="training-list" aria-label="Comparable sessions"></ol>
+      </section>
+      <p id="marathon-proposal-reason" class="hint"></p>
+      <details id="marathon-proposal-roadmap">
+        <summary>Week-by-week progression</summary>
+        <ol id="marathon-proposal-weeks" class="training-list" aria-label="Proposed training weeks"></ol>
+      </details>
+      <details id="marathon-proposal-adjustments">
+        <summary id="marathon-proposal-count"></summary>
+        <ol id="marathon-proposal-workouts" class="training-list" aria-label="Changed workouts"></ol>
+      </details>
+      <form id="marathon-apply" class="insight-actions">
+        <button class="primary" type="submit"></button>
+        <button id="marathon-back" class="quiet" type="button">Back</button>
+      </form>
+    </section>
+    <p id="marathon-dialog-error" class="error" role="status"></p>
+  </dialog>
   <dialog id="workout-dialog" aria-labelledby="workout-title">
     <form method="dialog" class="dialog-close"><button class="quiet">Close</button></form>
     <h2 id="workout-title"></h2><p id="workout-date" class="hint"></p>
+    <p id="workout-goal-pace" class="hint" hidden></p>
+    <p id="workout-easy-pace" class="hint" hidden></p>
+    <p id="workout-sync" class="hint" hidden></p>
     <section id="run-review" hidden aria-labelledby="review-heading">
       <h4 id="review-heading">Run review</h4>
       <p class="review-verdict" id="review-interval-summary"></p>
@@ -106,22 +298,46 @@
         <tbody id="review-rep-rows"></tbody>
       </table>
       <dl class="review-metrics" id="review-metrics"></dl>
+      <section id="review-marathon-block" hidden>
+        <h5>Marathon-pace block</h5>
+        <p id="review-marathon-target"></p>
+        <p id="review-marathon-result"></p>
+      </section>
+      <section id="endurance-progress" hidden>
+        <h5>Previous runs at the same reported effort</h5>
+        <ul id="endurance-progress-runs" class="training-list"></ul>
+      </section>
       <form id="effort-form" hidden>
-        <label>How did it feel? <select id="run-effort">
+        <label><span id="effort-label">How did it feel?</span><select id="run-effort">
           <option value="">Not recorded</option><option value="easy">Easy</option>
           <option value="moderate">Moderate</option><option value="hard">Hard</option>
         </select></label>
         <button class="quiet" type="submit">Save effort</button>
       </form>
       <p class="hint" id="effort-status" role="status"></p>
+      <form id="easy-pace-exclusion" class="training-form" hidden>
+        <button class="quiet" type="submit"></button>
+      </form>
     </section>
     <details id="workout-steps" open><summary>Workout steps</summary><ol id="steps"></ol></details>
-    <form id="edit-form" hidden>
+    <div id="schedule-actions" class="insight-actions" hidden>
+      <form id="move-options-form"><button class="quiet" type="submit">Move workout</button></form>
+      <form id="skip-form"><button class="quiet" type="submit" id="skip-button">Skip workout</button></form>
+    </div>
+    <form id="edit-form" class="schedule-form" hidden>
+      <div id="move-options" class="insight-actions" aria-label="Available days"></div>
       <label>Scheduled date <input type="date" name="date" required></label>
-      <label class="check"><input type="checkbox" name="skipped"> Skip this session</label>
-      <p id="edit-error" role="status"></p>
-      <button class="primary">Save changes</button>
+      <button class="quiet" type="submit">Preview move</button>
     </form>
+    <section id="schedule-preview" class="schedule-form" aria-labelledby="schedule-heading" hidden>
+      <h3 id="schedule-heading"></h3>
+      <div id="schedule-weeks"></div>
+      <form id="schedule-confirm" class="insight-actions">
+        <button class="primary" type="submit" id="schedule-apply">Confirm change</button>
+        <button class="quiet" type="button" id="schedule-discard">Discard preview</button>
+      </form>
+    </section>
+    <p id="edit-error" role="status"></p>
     <section id="workout-activity" hidden aria-labelledby="activity-heading">
       <h3 id="activity-heading">Garmin activity</h3>
       <p id="activity-detail"></p>

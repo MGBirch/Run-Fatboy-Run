@@ -10,7 +10,7 @@ services:
       GARMIN_SYNC_MINUTES: "${GARMIN_SYNC_MINUTES:-15}"
       INTERVALS_API_KEY: "${INTERVALS_API_KEY:-}"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${FITNESS_PORT:-8080}:8080"
     volumes:
       - type: bind
         source: ./data

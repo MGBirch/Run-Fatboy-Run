@@ -32,6 +32,16 @@ p, .hint { color: var(--muted); }
 .panel, .overview { background: var(--panel); border: 1px solid var(--border); border-radius: 1.1rem; padding: clamp(1rem, 4vw, 2rem); }
 .overview { display: grid; grid-template-columns: 1fr minmax(9rem, 13rem); align-items: end; gap: 1.25rem; }
 .plan-actions { display: grid; gap: .65rem; }
+.manage-plan summary { cursor: pointer; font-weight: 650; }
+.manage-plan button { margin-top: .55rem; }
+.today-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1rem; align-items: start; margin-top: .8rem; }
+.today-panel .plan-actions { justify-items: start; }
+.today-panel p, .insight-panel p { margin-top: .35rem; }
+.today-workout { font-size: 1.2rem; font-weight: 750; color: inherit; }
+.insight-panel { margin-top: .8rem; }
+.insight-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+#insights-evidence { padding-left: 1.3rem; margin-block: .5rem; }
+.insight-link { border: 0; padding-inline: .15rem; background: transparent; text-align: left; text-decoration: underline; }
 .cleanup { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap; margin-bottom: 1rem; }
 .danger { color: var(--error); }
 fieldset { border: 0; padding: 0; margin: 0 0 1.75rem; min-width: 0; }
@@ -107,16 +117,52 @@ dialog::backdrop { background: #08090dcc; }
 #workout-steps summary { cursor: pointer; font-weight: 650; }
 #steps { padding-left: 1.3rem; }
 #steps li { padding: .35rem 0; }
-#edit-form { border-top: 1px solid var(--border); padding-top: 1rem; }
+.schedule-form { border-top: 1px solid var(--border); margin-top: .75rem; padding-top: .75rem; }
+.schedule-form label, .schedule-form h3 { margin-block: .45rem; }
+.schedule-form h3 { font-size: 1rem; }
+.preview-days { list-style: none; padding: 0; margin-block: .4rem .8rem; }
+.preview-days li { padding: .35rem 0; border-bottom: 1px solid var(--border); font-size: .9rem; }
+.preview-changed { color: var(--accent); }
+.marathon-panel { margin-top: .8rem; }
+.marathon-panel summary, #marathon-dialog summary { cursor: pointer; font-weight: 700; }
+#easy-pace-status { margin-top: .55rem; }
+#easy-pace-feedback:not(:empty) { margin-top: .65rem; }
+#weekly-pace-heading, #marathon-easy-heading { margin: 0; font-size: 1.05rem; }
+#weekly-pace-sessions li { display: grid; gap: .25rem; justify-items: start; }
+.training-baseline, .training-form { display: grid; gap: .6rem; margin-top: .7rem; }
+.training-form > button, #weekly-review-sync { justify-self: start; margin-top: .35rem; }
+.weekly-review-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.training-list { list-style: none; padding: 0; margin: .4rem 0; }
+.training-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .75rem; padding-block: .55rem; border-bottom: 1px solid var(--border); font-size: .9rem; }
+.training-list li span { color: var(--muted); }
+.training-list li button { min-width: 4rem; }
+#marathon-peak-reason { margin-top: .45rem; }
+#marathon-goal-benchmark, #goal-benchmark-details { margin-top: .55rem; }
+#review-marathon-block { margin-block: .65rem; }
+#review-marathon-block h5 { margin: 0 0 .25rem; font-size: .95rem; }
+#review-marathon-block p + p { margin-top: .25rem; }
+#marathon-proposal, #upgrade-form { clear: both; padding-top: .65rem; }
+#marathon-proposal > * + * { margin-top: .7rem; }
+#marathon-proposal-summary { font-weight: 700; color: inherit; }
+#marathon-apply { position: sticky; bottom: -.25rem; background: var(--panel); padding-block: .35rem; }
+#marathon-dialog-error:not(:empty) { margin-top: .65rem; }
+#endurance-progress { margin-block: .65rem; }
+#endurance-progress h5 { margin: 0; font-size: .9rem; }
 #edit-error, #link-error, .error { color: var(--error); }
 #link-error:empty { display: none; }
 #feedback:not(:empty) { margin-bottom: 1rem; padding: .8rem 1rem; border: 1px solid var(--border); border-radius: .55rem; }
 #edit-error:not(:empty) { margin-bottom: .65rem; }
 @media (max-width: 33rem) {
   main { padding-top: 1.5rem; }
-  .fields, .overview { grid-template-columns: 1fr; }
+  .fields, .overview, .today-panel { grid-template-columns: 1fr; }
   .week-bar { align-items: flex-start; }
   .week-bar h2 { font-size: 1.2rem; }
   .week-bar { flex-direction: column; }
   .week-nav button { padding-inline: .55rem; }
+  .weekly-review-metrics dt { font-size: .8rem; }
+  #marathon-dialog .training-list li { display: grid; }
 }
+
+#race-target-alert, #race-adjustment { border-top: 1px solid var(--border); padding-top: .7rem; margin-top: .8rem; }
+#race-forecast-roadmap { margin-top: .75rem; }
+.training-list .conditional-work { flex-basis: 100%; }

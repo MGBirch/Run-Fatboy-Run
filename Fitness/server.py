@@ -17,10 +17,20 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from completion import matched_runs
+from easy_pace import (apply_easy_range, easy_pace_view, easy_range, eligible_runs, starting_pace,
+                       weekly_easy_pace)
 from garmin import Garmin, GarminError
 from intervals import Intervals, PublishError, event_payload
-from planner import generate, parse_date, tempo_pace
-from run_review import EFFORT_LABEL, review
+from marathon import (confirmed_baseline, current_tempo, garmin_baseline, marathon_summary, monday, recent_runs,
+                      review_week, synced_date, upgrade_schedule, weekly_schedule)
+from marathon_goal import (PRACTICE_INTERVAL, goal_details, goal_progress, make_benchmark, practice_schedule,
+                           practice_window, retain_practice_on_upgrade)
+from marathon_quality import QUALITY_KINDS, is_tempo_check, progress_quality, weekly_pace_report, work_steps
+from pace_insights import future_tempo_workouts, pace_insight, tempo_steps
+from planner import generate, number, parse_date, tempo_pace
+from race_forecast import phase_for, race_outlook, retarget_race_sessions, revised_schedule, session_work
+from race_profiles import BENCHMARK_AGE, benchmark, specific_week, weeks_to_race
+from run_review import PACE_STEP_LABELS, marathon_step, review
 
 
 ROOT = Path(__file__).resolve().parent
@@ -32,6 +42,8 @@ ASSETS = {
     "/icon.png": ("icon.png", "image/png"),
 }
 INTERVAL_TITLE = re.compile(r"\b(?:intervals?|reps?|repeats?)\b|\b\d+\s*[x×]\s*\d", re.IGNORECASE)
+EFFORT_KINDS = {"Easy run", "Long run"} | QUALITY_KINDS
+DEMANDING_KINDS = {"Long run", "Race day"} | QUALITY_KINDS
 
 
 def workout_fingerprint(item):
@@ -41,6 +53,10 @@ def workout_fingerprint(item):
 
 def needs_publish(item, fingerprint):
     return item.get("publishUnconfirmed") or item.get("sentFingerprint") != fingerprint
+
+
+def preview_token(*parts):
+    return sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
 def manual_pace_seconds(value):
@@ -78,6 +94,8 @@ class FitnessServer(ThreadingHTTPServer):
         state.setdefault("workoutSplits", {})
         state.setdefault("benchmarkChecks", {})
         state.setdefault("runEfforts", {})
+        state.setdefault("tempoEfforts", {})
+        state.setdefault("easyPaceMarks", {})
         if state["plan"]:
             for item in state["plan"]["workouts"]:
                 if item.get("sentDate") and "sentFingerprint" not in item:
@@ -89,37 +107,298 @@ class FitnessServer(ThreadingHTTPServer):
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("INSERT OR REPLACE INTO planner (id, state) VALUES (1, ?)", (json.dumps(state),))
 
-    def view(self, state):
+    def run_reviews(self, state, matches):
         plan = state["plan"]
-        matches = matched_runs(state)
         reviews = {item["id"]: review(item, state["activities"][matches[item["id"]]],
                                       state["workoutSplits"].get(matches[item["id"]], {}).get("evidence"))
                    for item in plan["workouts"] if item["id"] in matches} if plan else {}
         if plan:
-            for item in plan["workouts"]:
-                activity_id = matches.get(item["id"])
-                effort = state["runEfforts"].get(activity_id)
-                if effort and item["kind"] in {"Easy run", "Long run"}:
+            previous = {}
+            completed = sorted((item for item in plan["workouts"] if item["id"] in matches),
+                               key=lambda item: state["activities"][matches[item["id"]]]["date"])
+            for item in completed:
+                activity_id = matches[item["id"]]
+                if item["kind"] == "Easy run" and item.get("easyPace"):
+                    reviews[item["id"]]["easyPace"] = item["easyPace"]
+                ratings = state["tempoEfforts"] if item["kind"] in QUALITY_KINDS else state["runEfforts"]
+                effort = ratings.get(activity_id)
+                if effort and item["kind"] in EFFORT_KINDS:
                     reviews[item["id"]]["effort"] = effort
+                    if (plan["event"] == "marathon" and item["kind"] in ("Easy run", "Long run")
+                            and not marathon_step(item)):
+                        run = state["activities"][activity_id]
+                        earlier = previous.setdefault((item["kind"], effort), [])
+                        reviews[item["id"]]["comparableRuns"] = list(reversed(earlier[-3:]))
+                        earlier.append({"date": run["date"], "metres": run["metres"],
+                                        "averagePace": reviews[item["id"]]["averagePace"]})
+        return reviews
+
+    def view(self, state):
+        plan = state["plan"]
+        matches = matched_runs(state)
+        today = self.today()
+        reviews = self.run_reviews(state, matches)
+        training_review = review_week(state, today, self.timezone, matches)
+        intervals = self.interval_activities(state, matches)
+        week = training_review[0] if training_review else None
+        if week:
+            synced = synced_date(state, self.timezone)
+            week["paceSessions"] = weekly_pace_report(plan, week, reviews, bool(synced and synced.isoformat() > week["end"]))
+        outlook, _ = race_outlook(state, today, self.timezone, matches, reviews, intervals)
         pending = [item["id"] for item in plan["workouts"]
                    if needs_publish(item, workout_fingerprint(item))] if plan else []
         return {"plan": state["plan"], "cleanupPending": len(state["retired"]),
-                "connected": self.intervals is not None, "today": self.today().isoformat(),
+                "connected": self.intervals is not None, "today": today.isoformat(),
                 "pendingWorkouts": pending,
+                "garminBaseline": garmin_baseline(state, today, self.timezone),
+                "marathonSummary": marathon_summary(plan["workouts"], plan["marathon"])
+                if plan and plan.get("marathon", {}).get("baseline") else None,
+                "weeklyReview": week, "raceOutlook": outlook,
+                "easyPace": easy_pace_view(state, matches, today, intervals, current_tempo(plan) if week else None),
+                "goalProgress": goal_progress(state, today, self.timezone, matches, reviews,
+                                              week, intervals),
+                "paceInsight": pace_insight(state, matches, reviews, today),
                 "garminConfigured": self.garmin is not None,
                 "lastGarminSync": state.get("lastGarminSync"), "matches": matches, "reviews": reviews,
-                "intervalActivities": sorted(self.interval_activities(state, matches)),
+                "intervalActivities": sorted(intervals),
                 "activities": sorted(state["activities"].values(), key=lambda run: (run["date"], run["id"]), reverse=True)}
 
     def make_plan(self, state, values):
         old = state["plan"]
         if old and values.get("replaceId") != old["id"]:
             raise ValueError("Confirm replacement of the current plan.")
-        state["plan"] = generate(values, self.today())
+        today = self.today()
+        is_marathon = values.get("event") == "marathon"
+        baseline = confirmed_baseline(state, matched_runs(state), values, today, self.timezone) if is_marathon else None
+        plan = generate(values, today, baseline)
+        action = values.get("action")
+        if is_marathon or action is not None:
+            summary = marathon_summary(plan["workouts"], plan["marathon"]) if is_marathon else {}
+            summary["raceDate"] = plan["date"]
+            summary["goal"] = goal_details(plan)
+            draft = {**state, "plan": plan}
+            outlook, _ = race_outlook(draft, today, self.timezone, {}, {}, self.interval_activities(state, matched_runs(state)))
+            stable_plan = {key: value for key, value in plan.items() if key not in ("id", "workouts")}
+            sessions = [{key: value for key, value in item.items() if key != "id"} for item in plan["workouts"]]
+            evidence = sorted(recent_runs(state, today, 30), key=lambda run: run["id"]) if values.get("useGarmin") else []
+            token = preview_token(old["id"] if old else None, stable_plan, sessions, evidence,
+                                  outlook["supportedPace"], outlook["weeklyKm"])
+            if action == "preview":
+                return {**summary, "mode": "new", "token": token, "outlook": outlook, "event": plan["event"]}
+            if action != "apply" or values.get("token") != token:
+                raise ValueError("Preview the latest race plan before saving it.")
+        state["plan"] = plan
         state["plan"]["published"] = False
         state["manualLinks"].clear()
         if old:
             self.retire_workouts(state, old)
+        self.save(state)
+        return None
+
+    def race_change(self, state, values):
+        plan = self.active_plan(state, values)
+        today = self.today()
+        matches = matched_runs(state)
+        excluded = self.interval_activities(state, matches)
+        reviews = self.run_reviews(state, matches)
+        outlook, proposed = race_outlook(state, today, self.timezone, matches, reviews, excluded)
+        metadata = dict(plan.get("raceProgress", {}))
+        mode, action = values.get("mode"), values.get("action")
+        if mode == "benchmark" and action == "save":
+            activity = None
+            if values.get("activityId") is not None:
+                activity = self.benchmark_run(state, values, matches)
+                if self.garmin is not None and state["benchmarkChecks"].get(activity["id"]) is not False:
+                    raise ValueError("Check the Garmin run before using it as your benchmark.")
+            result = benchmark(values, today, activity)
+            results = [saved for saved in metadata.get("benchmarks", [])
+                       if (saved["date"], saved["metres"]) != (result["date"], result["metres"])
+                       and parse_date(saved["date"]) >= today - BENCHMARK_AGE]
+            if values.get("weekly") is not None:
+                metadata["weekly"] = number(values["weekly"], 1, 200, "recent weekly km")
+            metadata["benchmarks"] = [result, *results]
+            plan["raceProgress"] = metadata
+            self.save(state)
+            return None
+        alert = outlook["alert"]
+        if mode == "ack" and action == "save":
+            if not alert or values.get("key") != alert["key"]:
+                raise ValueError("The race forecast changed. Reload it and try again.")
+            plan["raceProgress"] = {**metadata, "dismissed": alert["key"]}
+            self.save(state)
+            return None
+        if mode == "upgrade":
+            proposed, new_phases = revised_schedule(state, today, matches, outlook)
+            metadata.update(version=1, phases={**metadata.get("phases", {}), **new_phases})
+            proposed = apply_easy_range(proposed, plan.get("marathon", {}).get("easyGuidance", {}).get("range"))
+            reason = "Refresh your upcoming workouts using the race phases and current benchmark."
+        elif mode == "adjust":
+            recommendation = outlook["recommendation"]
+            if not proposed:
+                raise ValueError("There is no current workout adjustment to approve.")
+            used = [row["activityId"] for row in recommendation["evidence"]]
+            # Mixed reviews can inform a hold without consuming a successful session.
+            if recommendation["status"] != "hold":
+                metadata["used"] = list(dict.fromkeys([*metadata.get("used", []), *used]))
+            reason = recommendation["reason"]
+        elif mode == "goal":
+            if not alert:
+                raise ValueError("The current forecast has no revised race target to adopt.")
+            metadata.update(workingPace=alert["pace"], dismissed=None)
+            proposed = retarget_race_sessions({**plan, "raceProgress": metadata}, today, matches, outlook["supportedPace"])
+            reason = "Set the suggested working race target and update upcoming race-pace workouts."
+        else:
+            raise ValueError("Choose a race-plan action.")
+
+        original = {item["id"]: item for item in plan["workouts"]}
+        changed = {item["id"]: item for item in proposed if item != original[item["id"]]}
+        remote = {key for key, item in changed.items() if workout_fingerprint(item) != workout_fingerprint(original[key])}
+        updated = {**plan, "raceProgress": metadata,
+                   "workouts": [changed.get(item["id"], item) for item in plan["workouts"]]}
+        after, _ = race_outlook({**state, "plan": updated}, today, self.timezone, matches, reviews, excluded)
+        token = preview_token(plan, mode, today.isoformat(), outlook, updated)
+        if action == "preview":
+            changes = [{"date": item["date"], "kind": item["kind"], "metres": item["metres"],
+                        "beforeKind": original[key]["kind"], "beforeMetres": original[key]["metres"],
+                        "beforeWork": session_work(original[key]), "work": session_work(item),
+                        "beforePractice": marathon_step(original[key]), "practice": marathon_step(item)}
+                       for key, item in changed.items()]
+            return {"mode": mode, "token": token, "reason": reason, "event": plan["event"],
+                    "outlook": after, "changes": changes, "willPublish": bool(plan.get("published") and remote)}
+        if action != "apply" or values.get("token") != token:
+            raise ValueError("The plan or Garmin evidence changed. Open an updated preview.")
+        state["plan"] = updated
+        self.save(state)
+        if plan.get("published") and remote:
+            try:
+                self.publish(state, workout_ids=remote)
+            except PublishError as error:
+                raise PublishError(f"Training changes saved. Publishing is pending. {error}") from error
+        return None
+
+    def marathon_change(self, state, values):
+        plan = self.active_plan(state, values)
+        if plan["event"] != "marathon":
+            raise ValueError("Choose an active marathon plan.")
+        today = self.today()
+        matches = matched_runs(state)
+        mode = values.get("mode")
+        if mode == "easyPace":
+            self.easy_pace_change(state, plan, matches, today, values)
+            return None
+        if mode == "benchmark":
+            if not goal_details(plan) or values.get("action") != "save":
+                raise ValueError("Choose an active marathon plan with a finish-time goal.")
+            activity = None
+            if values.get("activityId") is not None:
+                activity = self.benchmark_run(state, values, matches)
+                if self.garmin is not None and state["benchmarkChecks"].get(activity["id"]) is not False:
+                    raise ValueError("Check the Garmin run before using it as your benchmark.")
+            plan.setdefault("marathon", {})["goalBenchmark"] = make_benchmark(values, today, activity)
+            self.save(state)
+            return None
+        if mode == "upgrade":
+            baseline = confirmed_baseline(state, matches, values, today, self.timezone)
+            proposed, metadata = upgrade_schedule(plan, matches, today, baseline)
+            proposed = retain_practice_on_upgrade(state, today, proposed, metadata)
+            proposed = apply_easy_range(proposed, metadata.get("easyGuidance", {}).get("range"))
+            summary = marathon_summary(proposed, metadata)
+        elif mode == "weekly":
+            proposed, summary = weekly_schedule(state, today, self.timezone, matches, values.get("recovery"),
+                                                values.get("missedReason"))
+            metadata = plan.get("marathon", {})
+            if proposed:
+                reviews = self.run_reviews(state, matches)
+                if not plan.get("raceProgress", {}).get("benchmarks"):
+                    proposed, practice = practice_schedule(state, today, matches, reviews, proposed, summary)
+                    if practice:
+                        summary["practice"] = practice
+                    insight = pace_insight(state, matches, reviews, today)
+                    proposed, progression = progress_quality(state, today, matches, reviews, summary, proposed,
+                                                             insight["status"] if insight else None)
+                    if progression:
+                        summary["quality"] = progression
+                if any(item["kind"] == "Easy run" for item in proposed):
+                    easy = weekly_easy_pace(state, matches, today, self.interval_activities(state, matches),
+                                            current_tempo(plan), summary)
+                    if easy:
+                        summary["easyPace"] = easy
+                        proposed = apply_easy_range(proposed, easy["range"])
+        else:
+            raise ValueError("Choose a marathon upgrade or weekly review.")
+
+        original = {item["id"]: item for item in plan["workouts"]}
+        remote_changes = {item["id"] for item in proposed
+                          if workout_fingerprint(item) != workout_fingerprint(original[item["id"]])}
+        changed = {item["id"]: item for item in proposed if item["id"] in remote_changes
+                   or any(item.get(key) != original[item["id"]].get(key) for key in ("quality", "easyPace"))}
+        changes = [{"date": item["date"], "beforeKind": original[item["id"]]["kind"],
+                    "beforeMetres": original[item["id"]]["metres"],
+                    "kind": item["kind"], "metres": item["metres"],
+                    "beforeReps": len(work_steps(original[item["id"]])), "reps": len(work_steps(item)),
+                    "beforeWork": work_steps(original[item["id"]]), "work": work_steps(item),
+                    "beforeEasyPace": original[item["id"]].get("easyPace"), "easyPace": item.get("easyPace"),
+                    "beforePractice": marathon_step(original[item["id"]]), "practice": marathon_step(item)}
+                   for item in changed.values()]
+        evidence = sorted(recent_runs(state, today, 30), key=lambda run: run["id"])
+        token = preview_token(plan["id"], plan.get("goal"), mode, today.isoformat(), plan["workouts"], metadata,
+                              evidence, summary, proposed)
+        if values.get("action") == "preview":
+            return {**summary, "mode": mode, "changes": changes, "published": plan["published"],
+                    "willPublish": bool(plan["published"] and remote_changes), "token": token}
+        if values.get("action") != "apply" or values.get("token") != token:
+            raise ValueError("The plan or Garmin evidence changed. Open an updated preview.")
+        if mode == "weekly":
+            week = summary["start"]
+            metadata = {**metadata, "checkIns": {**metadata.get("checkIns", {}),
+                                               week: {**summary, "changes": len(changes)}}}
+            progression = summary.get("quality", {})
+            if "level" in progression:
+                metadata["qualityLevels"] = {**metadata.get("qualityLevels", {}),
+                                             progression["family"]: progression["level"]}
+            easy = summary.get("easyPace")
+            if easy and easy["range"] != easy["current"]:
+                used = metadata["easyGuidance"].get("used", [])
+                metadata["easyGuidance"] = {"range": easy["range"],
+                                            "used": [*used, *(run["id"] for run in easy["evidence"])]}
+        plan["marathon"] = metadata
+        plan["workouts"] = [changed.get(item["id"], item) for item in plan["workouts"]]
+        self.save(state)
+        if plan["published"] and remote_changes:
+            try:
+                self.publish(state, workout_ids=remote_changes)
+            except PublishError as error:
+                raise PublishError(f"Training changes saved. Publishing is pending. {error}") from error
+        return None
+
+    def easy_pace_change(self, state, plan, matches, today, values):
+        runs = eligible_runs(state, matches, today, self.interval_activities(state, matches))
+        action = values.get("action")
+        if action == "mark":
+            activity = values.get("activityId")
+            mark = values.get("mark")
+            if mark not in ("confirmed", "excluded", None) or not any(run["id"] == activity for run in runs):
+                raise ValueError("Choose an eligible recent easy run.")
+            if mark:
+                state["easyPaceMarks"][activity] = mark
+            else:
+                state["easyPaceMarks"].pop(activity, None)
+        elif action == "start":
+            metadata = plan.setdefault("marathon", {})
+            if metadata.get("easyGuidance"):
+                raise ValueError("Review later easy-pace changes in Weekly review.")
+            tempo = current_tempo(plan)
+            manual = values.get("pace")
+            guidance = ({"range": easy_range(manual_pace_seconds(manual), tempo), "used": []}
+                        if manual else starting_pace(state, matches, runs, tempo))
+            if guidance is None:
+                raise ValueError("Confirm three recent easy runs or enter a starting pace.")
+            metadata["easyGuidance"] = guidance
+            eligible = {item["id"] for item in plan["workouts"]
+                        if item["date"] >= today.isoformat() and item["id"] not in matches}
+            plan["workouts"] = apply_easy_range(plan["workouts"], guidance["range"], eligible)
+        else:
+            raise ValueError("Choose an easy-pace action.")
         self.save(state)
 
     def retire_workouts(self, state, plan):
@@ -159,32 +438,111 @@ class FitnessServer(ThreadingHTTPServer):
             raise ValueError("The active plan changed. Reload it and try again.")
         return plan
 
-    def edit(self, state, values):
+    def editable_workout(self, state, values, today):
         plan = self.active_plan(state, values)
         item = next((item for item in plan["workouts"] if item["id"] == values.get("id")), None)
-        if not item or item["kind"] == "Race day" or item["date"] < self.today().isoformat():
+        if not item or item["kind"] == "Race day" or item["date"] < today.isoformat():
             raise ValueError("Only upcoming training sessions can be edited.")
         if item["id"] in matched_runs(state):
             raise ValueError("Unlink the completed run before editing this session.")
-        destination = parse_date(values.get("date"))
-        skipped = values.get("skipped")
-        if type(skipped) is not bool or not self.today() <= destination < parse_date(plan["date"]):
+        return plan, item
+
+    def validate_schedule_change(self, plan, item, destination, skipped, today):
+        if type(skipped) is not bool or not today <= destination < parse_date(plan["date"]):
             raise ValueError("Choose a training date between today and race day.")
         if not skipped:
+            race = parse_date(plan["date"])
+            early_5k = plan["event"] == "5k" and weeks_to_race(race, destination) == 4
+            if item["kind"] == "Race pace intervals" and not early_5k and specific_week(plan["event"], race, destination) is None:
+                raise ValueError("Choose a race-specific build week for this workout.")
+            practice = marathon_step(item)
+            metadata = plan.get("marathon", {})
+            if ("qualityLevels" in metadata or plan.get("raceProgress", {}).get("version")) and item["kind"] in QUALITY_KINDS:
+                phase = phase_for(plan, monday(destination))
+                allowed_phases = ("base", "build", "easier") if is_tempo_check(item) else ("build",)
+                if phase not in allowed_phases:
+                    if is_tempo_check(item):
+                        raise ValueError("Choose a pre-taper week for the short tempo check.")
+                    raise ValueError("Choose a build week for this harder workout.")
+                if (item["kind"] == "Faster intervals" and
+                        specific_week(plan["event"], parse_date(plan["date"]), destination) is not None):
+                    raise ValueError("Keep faster intervals in the early build.")
+            if practice and not practice_window(plan, destination):
+                raise ValueError("Choose a build-week date at least four weeks before the marathon.")
             for other in plan["workouts"]:
                 if other is item or other["skipped"]:
                     continue
-                gap = abs((parse_date(other["date"]) - destination).days)
+                other_date = parse_date(other["date"])
+                gap = abs((other_date - destination).days)
                 if gap == 0:
                     raise ValueError("There is already a run on that date.")
-                hard = {"Tempo intervals", "Long run", "Race day"}
-                if gap == 1 and item["kind"] in hard and other["kind"] in hard:
+                if gap == 1 and item["kind"] in DEMANDING_KINDS and other["kind"] in DEMANDING_KINDS:
                     raise ValueError("Leave a day between demanding sessions.")
+                other_practice = marathon_step(other)
+                if practice and other_practice and gap < PRACTICE_INTERVAL.days:
+                    raise ValueError("Leave two weeks between marathon-pace blocks.")
+                if monday(other_date) == monday(destination):
+                    if ((practice and other["kind"] in QUALITY_KINDS)
+                            or (other_practice and item["kind"] in QUALITY_KINDS)):
+                        raise ValueError("Choose separate weeks for a harder workout and marathon-pace practice.")
+                    if ((plan.get("raceProgress", {}).get("version") or "qualityLevels" in plan.get("marathon", {}))
+                            and item["kind"] in QUALITY_KINDS
+                            and other["kind"] in QUALITY_KINDS):
+                        raise ValueError("Choose a build week without another harder workout.")
+
+    def schedule_preview(self, plan, item, destination, skipped):
+        source = parse_date(item["date"])
+        weeks = sorted({day - timedelta(days=day.weekday()) for day in (source, destination)})
+        changed = {**item, "date": destination.isoformat(), "skipped": skipped}
+        calendar = sorted((changed if session is item else session for session in plan["workouts"]),
+                          key=lambda session: session["date"])
+        preview = {"date": changed["date"], "fromDate": item["date"], "skip": skipped, "weeks": []}
+        for start in weeks:
+            first, last = start.isoformat(), (start + timedelta(days=6)).isoformat()
+            sessions = [{key: session[key] for key in ("id", "date", "kind", "metres", "skipped")}
+                        for session in calendar if first <= session["date"] <= last]
+            preview["weeks"].append({"start": first, "sessions": sessions})
+        snapshot = {"plan": plan["id"], "id": item["id"], "wasSkipped": item["skipped"], **preview}
+        preview["token"] = sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+        return preview
+
+    def edit(self, state, values):
+        today = self.today()
+        plan, item = self.editable_workout(state, values, today)
+        action = values.get("action")
+        if action == "options":
+            options = []
+            start = max(today, parse_date(item["date"]) - timedelta(days=3))
+            for offset in range(14):
+                destination = start + timedelta(days=offset)
+                if destination.isoformat() == item["date"] or destination >= parse_date(plan["date"]):
+                    continue
+                try:
+                    self.validate_schedule_change(plan, item, destination, False, today)
+                except ValueError:
+                    continue
+                options.append(destination.isoformat())
+            return {"dates": options}
+        destination = parse_date(values.get("date"))
+        skipped = values.get("skipped")
+        self.validate_schedule_change(plan, item, destination, skipped, today)
+        if action is not None:
+            if skipped and destination.isoformat() != item["date"]:
+                raise ValueError("The workout moved. Reopen it before skipping.")
+            preview = self.schedule_preview(plan, item, destination, skipped)
+            if action == "preview":
+                return preview
+            if action != "apply" or values.get("token") != preview["token"]:
+                raise ValueError("The schedule changed. Preview the move or skip again.")
         item["date"], item["skipped"] = destination.isoformat(), skipped
         plan["workouts"].sort(key=lambda item: item["date"])
         self.save(state)
         if plan["published"]:
-            self.publish(state)
+            try:
+                self.publish(state)
+            except PublishError as error:
+                raise PublishError(f"Schedule saved. Publishing is pending. {error}") from error
+        return None
 
     def sync_garmin(self, automatic):
         if self.garmin is None:
@@ -205,6 +563,9 @@ class FitnessServer(ThreadingHTTPServer):
                 with self.lock:
                     state = self.load()
                     state["activities"].update(activities)
+                    coverage = state.get("garminHistoryFrom")
+                    if coverage or not automatic or not last_sync:
+                        state["garminHistoryFrom"] = min(coverage or first.isoformat(), first.isoformat())
                     state["lastGarminSync"] = datetime.now(self.timezone).isoformat(timespec="seconds")
                     self.save(state)
             return self.refresh_workout_splits(state, now)
@@ -217,7 +578,7 @@ class FitnessServer(ThreadingHTTPServer):
         pending = []
         for item in reversed(plan["workouts"]):
             activity_id = matches.get(item["id"])
-            if not activity_id or not any(step["label"] == EFFORT_LABEL for step in item["steps"]):
+            if not activity_id or not any(step["label"] in PACE_STEP_LABELS for step in item["steps"]):
                 continue
             cached = state["workoutSplits"].get(activity_id)
             if cached is None or (cached.get("retryAt") and cached["retryAt"] <= now.timestamp()):
@@ -269,18 +630,19 @@ class FitnessServer(ThreadingHTTPServer):
     def record_effort(self, state, values):
         plan = self.active_plan(state, values)
         item = next((item for item in plan["workouts"] if item["id"] == values.get("id")), None)
-        if not item or item["kind"] not in {"Easy run", "Long run"}:
-            raise ValueError("Choose a completed easy or long run.")
+        if not item or item["kind"] not in EFFORT_KINDS:
+            raise ValueError("Choose a completed training run.")
         activity_id = matched_runs(state).get(item["id"])
         if activity_id is None or activity_id != values.get("activityId"):
             raise ValueError("The matched run changed. Reopen the workout and try again.")
         effort = values.get("effort")
         if "effort" not in values or effort not in (None, "easy", "moderate", "hard"):
-            raise ValueError("Choose Easy, Moderate, or Hard.")
+            raise ValueError("Choose an effort rating.")
+        ratings = state["tempoEfforts"] if item["kind"] in QUALITY_KINDS else state["runEfforts"]
         if effort is None:
-            state["runEfforts"].pop(activity_id, None)
+            ratings.pop(activity_id, None)
         else:
-            state["runEfforts"][activity_id] = effort
+            ratings[activity_id] = effort
         self.save(state)
 
     def interval_activities(self, state, matches):
@@ -289,7 +651,7 @@ class FitnessServer(ThreadingHTTPServer):
         intervals.update(run["id"] for run in state["activities"].values() if INTERVAL_TITLE.search(run["name"]))
         if state["plan"]:
             intervals.update(matches[item["id"]] for item in state["plan"]["workouts"] if item["id"] in matches
-                             and any(step["label"] == EFFORT_LABEL for step in item["steps"]))
+                             and any(step["label"] in PACE_STEP_LABELS for step in item["steps"]))
         return intervals
 
     def benchmark_run(self, state, values, matches):
@@ -308,8 +670,14 @@ class FitnessServer(ThreadingHTTPServer):
             return
         with self.garmin_lock:
             state = self.load()
-            self.active_plan(state, values)
+            plan = self.active_plan(state, values)
             run = self.benchmark_run(state, values, matched_runs(state))
+            if values.get("mode") == "benchmark" and values.get("raceForecast"):
+                benchmark(values, self.today(), run)
+            elif values.get("mode") == "benchmark":
+                if not goal_details(plan):
+                    raise ValueError("Choose an active marathon plan with a finish-time goal.")
+                make_benchmark(values, self.today(), run)
             if run["id"] in state["benchmarkChecks"]:
                 return
             try:
@@ -325,6 +693,19 @@ class FitnessServer(ThreadingHTTPServer):
         plan = self.active_plan(state, values)
         completed = matched_runs(state)
         activity_id = values.get("activityId")
+        action = values.get("action")
+        today = self.today()
+        if action in ("accept_insight", "dismiss_insight"):
+            insight = pace_insight(state, completed, self.run_reviews(state, completed), today)
+            if insight["status"] != "suggestion" or insight["id"] != values.get("insightId"):
+                raise ValueError("This pace insight changed. Review the latest suggestion.")
+            if action == "dismiss_insight":
+                plan.setdefault("dismissedPaceInsights", []).append(insight["evidenceId"])
+                self.save(state)
+            else:
+                efforts = [step for item in future_tempo_workouts(plan, completed, today) for step in tempo_steps(item)]
+                self.apply_pace(state, plan, efforts, insight["proposed"], None)
+            return None
         if "manualFast" in values:
             if activity_id is not None:
                 raise ValueError("Choose one pace source.")
@@ -346,33 +727,45 @@ class FitnessServer(ThreadingHTTPServer):
             benchmark = {"activityId": activity_id, "continuous": True}
             # Elapsed time keeps pauses from making a benchmark look faster.
             proposed = tempo_pace(run["metres"] / 1000, run["elapsedSeconds"] / 60)
-        today = self.today().isoformat()
-        efforts = [step for item in plan["workouts"]
-                   if item["date"] > today and not item["skipped"] and item["id"] not in completed
-                   for step in item["steps"] if step["label"] == EFFORT_LABEL]
+        efforts = [step for item in future_tempo_workouts(plan, completed, today) for step in tempo_steps(item)]
         if not efforts:
             raise ValueError("There are no future tempo efforts to update.")
         current = efforts[0]["pace"]
         change = {**benchmark, "current": current, "proposed": proposed,
                   "changed": any(step["pace"] != proposed for step in efforts)}
-        if values.get("action") == "preview":
+        if action == "preview":
             return change
-        if (values.get("action") != "accept" or values.get("current") != current
+        if (action != "accept" or values.get("current") != current
                 or values.get("proposed") != proposed):
             raise ValueError("Review the latest pace suggestion before applying it.")
         if change["changed"]:
-            for step in efforts:
-                step["pace"] = proposed
-            plan["paceBenchmarkId"] = activity_id
-            self.save(state)
-            if plan["published"]:
-                try:
-                    self.publish(state)
-                except PublishError as error:
-                    raise PublishError(f"Paces saved. Publishing is pending. {error}") from error
+            self.apply_pace(state, plan, efforts, proposed, activity_id)
         return None
 
-    def publish(self, state):
+    def apply_pace(self, state, plan, efforts, proposed, activity_id):
+        for step in efforts:
+            step["pace"] = proposed
+        plan["paceBenchmarkId"] = activity_id
+        if "marathon" in plan:
+            metadata = plan["marathon"]
+            metadata["tempoPace"] = proposed
+            if guidance := metadata.get("easyGuidance"):
+                centre = sum(guidance["range"]) // 2
+                guidance["range"] = easy_range(centre, proposed)
+                completed = matched_runs(state)
+                today = self.today().isoformat()
+                eligible = {item["id"] for item in plan["workouts"] if item["date"] >= today
+                            and item["id"] not in completed and item.get("easyPace")
+                            and item["easyPace"][0] < proposed[-1] + 15}
+                plan["workouts"] = apply_easy_range(plan["workouts"], guidance["range"], eligible)
+        self.save(state)
+        if plan["published"]:
+            try:
+                self.publish(state)
+            except PublishError as error:
+                raise PublishError(f"Paces saved. Publishing is pending. {error}") from error
+
+    def publish(self, state, workout_ids=None):
         if self.intervals is None:
             raise PublishError("Set INTERVALS_API_KEY on the server before publishing.")
         plan = state["plan"]
@@ -380,9 +773,12 @@ class FitnessServer(ThreadingHTTPServer):
             raise PublishError("Create a plan first.")
         completed = matched_runs(state)
         upcoming = [item for item in plan["workouts"]
-                    if item["date"] >= self.today().isoformat() and item["id"] not in completed]
-        self.clear_retired_workouts(state)
-        removals = [item for item in plan["workouts"] if item["skipped"] and item.get("attempted")]
+                    if item["date"] >= self.today().isoformat() and item["id"] not in completed
+                    and (workout_ids is None or item["id"] in workout_ids)]
+        removals = []
+        if workout_ids is None:
+            self.clear_retired_workouts(state)
+            removals = [item for item in plan["workouts"] if item["skipped"] and item.get("attempted")]
         if removals:
             self.intervals.remove(removals)
             for item in removals:
@@ -423,7 +819,7 @@ class Handler(BaseHTTPRequestHandler):
             credentials = b""
         if compare_digest(credentials, f"runner:{password}".encode()):
             return True
-        self.respond(401, b"Sign in to Fitness.", "text/plain", {"WWW-Authenticate": 'Basic realm="Fitness"'})
+        self.respond(401, b"Sign in to Run Fatboy Run.", "text/plain", {"WWW-Authenticate": 'Basic realm="Run Fatboy Run"'})
         return False
 
     def respond(self, status, body, content_type, headers=None):
@@ -466,7 +862,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         path = urlsplit(self.path).path
-        if path not in ("/api/plan", "/api/plan/cancel", "/api/calendar/cleanup", "/api/edit", "/api/publish",
+        if path not in ("/api/plan", "/api/plan/cancel", "/api/marathon", "/api/race-plan", "/api/calendar/cleanup", "/api/edit", "/api/publish",
                         "/api/activities/sync", "/api/activities/link", "/api/activities/effort", "/api/pace"):
             self.json(404, {"error": "Page not found."})
             return
@@ -490,9 +886,12 @@ class Handler(BaseHTTPRequestHandler):
             except GarminError as error:
                 self.json(502, {**self.server.view(self.server.load()), "error": str(error)})
             return
-        if path == "/api/pace" and values.get("action") == "preview" and values.get("activityId") is not None:
+        tempo_preview = path == "/api/pace" and values.get("action") == "preview"
+        goal_benchmark = (path in ("/api/marathon", "/api/race-plan")
+                          and values.get("mode") == "benchmark" and values.get("action") == "save")
+        if (tempo_preview or goal_benchmark) and values.get("activityId") is not None:
             try:
-                self.server.check_garmin_benchmark(values)
+                self.server.check_garmin_benchmark({**values, "raceForecast": path == "/api/race-plan"})
             except ValueError as error:
                 self.json(400, {"error": str(error)})
                 return
@@ -502,15 +901,19 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             state = self.server.load()
             try:
-                suggestion = None
+                suggestion, schedule, marathon_preview = None, None, None
                 if path == "/api/plan":
-                    self.server.make_plan(state, values)
+                    marathon_preview = self.server.make_plan(state, values)
+                elif path == "/api/marathon":
+                    marathon_preview = self.server.marathon_change(state, values)
+                elif path == "/api/race-plan":
+                    marathon_preview = self.server.race_change(state, values)
                 elif path == "/api/plan/cancel":
                     self.server.cancel_plan(state, values)
                 elif path == "/api/calendar/cleanup":
                     self.server.clear_retired_workouts(state)
                 elif path == "/api/edit":
-                    self.server.edit(state, values)
+                    schedule = self.server.edit(state, values)
                 elif path == "/api/activities/link":
                     self.server.link_activity(state, values)
                 elif path == "/api/activities/effort":
@@ -523,16 +926,20 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.view(state)
                 if suggestion is not None:
                     result["suggestion"] = suggestion
+                if schedule is not None:
+                    result["schedule"] = schedule
+                if marathon_preview is not None:
+                    result["marathonPreview"] = marathon_preview
                 self.json(200, result)
             except (ValueError, OverflowError) as error:
-                details = self.server.view(state) if path == "/api/pace" else {}
+                details = self.server.view(state) if path in ("/api/pace", "/api/marathon") else {}
                 self.json(400, {**details, "error": str(error)})
             except PublishError as error:
                 self.json(502, {**self.server.view(state), "error": str(error)})
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the personal race planner.")
+    parser = argparse.ArgumentParser(description="Start Run Fatboy Run, a personal race planner.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=8080, type=int)
     parser.add_argument("--database", default=ROOT / "data" / "fitness.sqlite", type=Path)
@@ -555,7 +962,7 @@ def main():
         stop = Event()
         if garmin_key and garmin_sync_minutes:
             Thread(target=server.background_sync, args=(stop, garmin_sync_minutes), daemon=True).start()
-        print(f"Fitness is running at http://{args.host}:{server.server_port}", flush=True)
+        print(f"Run Fatboy Run is running at http://{args.host}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

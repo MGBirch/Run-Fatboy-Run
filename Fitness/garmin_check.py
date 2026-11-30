@@ -37,13 +37,13 @@ def main():
         day = parse_date(args.date) if args.date else today + timedelta(days=1)
         if day < today:
             raise ValueError("Pick today or a future date within the Garmin sync window.")
-        item = workout(day, "Fitness Garmin test", [step("Warm up", 1200),
+        item = workout(day, "Run Fatboy Run Garmin test", [step("Warm up", 1200),
             *([step("Controlled tempo", 400, [300, 325]), step("Easy jog", 250)] * 3),
             step("Cool down", 1200)])
         item["id"] = args.test_id
         if client.send([item]).get(f"fitness-{args.test_id}") is None:
             raise PublishError("Intervals.icu did not confirm the test workout.")
-        print(f"Published Fitness Garmin test for {day}. Check Garmin Connect, then sync your watch.")
+        print(f"Published Run Fatboy Run Garmin test for {day}. Check Garmin Connect, then sync your watch.")
     except (ValueError, PublishError) as error:
         parser.exit(1, f"{error}\n")
 

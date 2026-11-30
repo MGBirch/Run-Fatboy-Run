@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Fitness Race Planner",
-  "short_name": "Fitness",
+  "name": "Run Fatboy Run",
+  "short_name": "Run Fatboy Run",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#111318",

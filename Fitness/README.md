@@ -1,10 +1,29 @@
-# Fitness race planner
+# Run Fatboy Run
 
-Generate a private training plan, edit the weekly schedule, and publish structured running workouts to Intervals.icu for delivery to Garmin Connect. The app supports road races from 5K to marathon. It uses a rules-based template and an optional recent race result for tempo targets. A goal time is displayed on the plan as a reference.
+Generate a private training plan, edit the weekly schedule, and publish structured running workouts to Intervals.icu for delivery to Garmin Connect. The app supports road races from 5K to marathon. Training plans use your recent mileage and baseline race result to build toward a finish-time goal. Garmin splits can inform adjustments as you train.
+
+## Start your own installation
+
+Download the source ZIP or clone the repository, then open the directory containing `compose.yaml`. Each runner uses a separate checkout with its own database and configuration. Docker Compose builds the app from source.
+
+```bash
+install -d -m 700 data
+cp .env.example .env
+chmod 600 .env
+```
+
+Set `FITNESS_PASSWORD` to at least 12 characters in `.env` for the `runner` login, and set `FITNESS_TIMEZONE` for your training calendar. On Linux, set `FITNESS_UID` and `FITNESS_GID` to the owner of the data directory if they differ from 1000. Use a different `FITNESS_PORT` for each installation sharing a machine.
+
+```bash
+docker compose up -d --build
+curl --fail http://127.0.0.1:8080/healthz
+```
+
+Open `http://127.0.0.1:8080` and sign in with your password. Use your configured port if you changed it. Enter your race and recent running manually to get started. Garmin activity import and Intervals.icu publishing are optional and use your own connections. Keep `.env`, `data/` and database backups private when sharing the source.
 
 ## Set up the same race as in Runna
 
-Open your active Runna plan and check its race date and **Manage Plan** settings. Enter the same race distance, date, running days, long-run day and recent race result in Fitness. If you’re already partway through the plan, enter the weekly mileage and longest run you can comfortably repeat now. Fitness builds from your current baseline to race day. The volume and difficulty options adjust the local generator’s progression and tempo work. [Runna’s training preferences guide](https://support.runna.com/en/articles/18483233-runna-labs-how-to-use-training-preferences)
+Open your active Runna plan and check its race date and **Manage Plan** settings. Enter the same race distance, date, running days, long-run day and recent race result in Run Fatboy Run. If you’re already partway through the plan, enter the weekly mileage and longest run you can comfortably repeat now. The planner builds from your current baseline to race day. The volume and difficulty options adjust the progression and tempo work. [Runna’s training preferences guide](https://support.runna.com/en/articles/18483233-runna-labs-how-to-use-training-preferences)
 
 ## Run locally
 
@@ -20,9 +39,11 @@ python3 -m venv .venv
 
 Recent weekly mileage sets the starting weekly target, within the cap for the chosen race distance. The volume setting controls how quickly it builds. The planner schedules lighter weeks during the build and cuts mileage near race day. It caps the first long run using your longest recent run and grows it on your preferred day.
 
-The planner gives the remaining mileage to the other running days. Easy runs closer after a demanding day get less distance. An eligible tempo session gets a larger share and includes a warm-up, 400 m efforts, 250 m jog recoveries and a cool-down. The planner spaces tempo work from the long run and uses the difficulty setting to set its frequency or limit the number of reps. A recent race result supplies an estimated tempo pace range. Without one, the sessions use effort cues.
+For a marathon, **Use Garmin history** fills the baseline from the last 28 days of mileage and the longest run in the last 30 days. Edit either figure to include training Garmin missed. The marathon preview shows base-building weeks, the peak long run and the taper. Use **Manage plan → Rebuild marathon mileage** to confirm a new baseline and rebuild the remaining full weeks. Use **Preview workout refresh** for any supported race distance to update the upcoming workouts on an existing plan, including plans created before race forecasts. You can review the proposed changes before applying them to the same calendar entries.
 
-The calendar shows each run’s total distance, including the easy sections of an interval workout. Open a run to see the individual steps. Restart the server and generate a new plan to use changes to the generator on a plan you already saved. Review the replacement before publishing it.
+Base and lighter weeks can use a short tempo check. Build weeks rotate through controlled tempo reps and faster intervals before race-specific sessions. A 5K plan can develop from 5 × 400 m into 4 × 600 m and 4 × 800 m at race effort. A 10K uses longer reps, a half marathon uses longer sustained blocks, and a marathon can put race-pace work in a long run. Taper weeks prioritise recovery.
+
+Regular tempo and interval sessions have a 1.5 km warm-up and a 1.2 km cool-down. Short tempo checks use 1.2 km and 1 km, and their work reps use your saved tempo target when available. The planner adds the work and recovery distances to those sections to get the total. It distributes spare mileage among other easy runs when they fit. Open a workout to see the reps and pace or effort targets. [Boston Athletic Association 5K plans](https://www.baa.org/races/boston-5k/info-for-athletes/boston-5k-training/) · [10K plans](https://www.baa.org/races/boston-10k/info-for-athletes/b-a-a-10k-training/) · [Half marathon plans](https://www.baa.org/races/boston-half/info-for-athletes/boston-half-training/) · [Marathon plans](https://www.baa.org/races/boston-marathon/info-for-athletes/boston-marathon-training/)
 
 ## Connect your watch
 
@@ -36,7 +57,7 @@ python3 garmin_check.py publish
 
 The test publishes a disposable workout for tomorrow. Check Garmin Connect and then sync the watch. Confirm that the warm-up, three intervals, recoveries, pace ranges and cool-down appear. Use `python3 garmin_check.py publish --date YYYY-MM-DD` with another upcoming date to move it. Run `python3 garmin_check.py remove` when finished. Publishing again with the same test ID updates the existing event. [Garmin sync guide](https://forum.intervals.icu/t/upload-planned-workouts-to-garmin-connect/1521)
 
-On the fēnix 7 Pro Solar, select **Run**, hold **MENU**, then open **Training → Training Calendar** to find the scheduled session. Keep Runna connected during the disposable test. If you switch to Fitness after testing, pause Runna’s Garmin sync before publishing a full plan to avoid two schedules on the watch. [Garmin fēnix 7 series manual](https://www8.garmin.com/manuals/webhelp/GUID-C001C335-A8EC-4A41-AB0E-BAC434259F92/EN-GB/fenix_7_Series_OM_EN-US.pdf)
+On the fēnix 7 Pro Solar, select **Run**, hold **MENU**, then open **Training → Training Calendar** to find the scheduled session. Keep Runna connected during the disposable test. If you switch to Run Fatboy Run after testing, pause Runna’s Garmin sync before publishing a full plan to avoid two schedules on the watch. [Garmin fēnix 7 series manual](https://www8.garmin.com/manuals/webhelp/GUID-C001C335-A8EC-4A41-AB0E-BAC434259F92/EN-GB/fenix_7_Series_OM_EN-US.pdf)
 
 Start or restart `python3 server.py` in the same shell. Generate and review your plan, then tap **Publish plan**. Saved edits to a published plan also go to Intervals.icu. If an update fails, use the retry button. The planner reports confirmation from Intervals.icu. Check Garmin Connect and the watch for delivery.
 
@@ -44,17 +65,31 @@ Use **Cancel plan** to return to setup and remove the plan’s upcoming publishe
 
 ## Import completed runs and review pace
 
-Create a [Garmin Personal API key](https://developer.garmin.com/gc-developer-program/personal/personal-faq/) and set `GARMIN_PERSONAL_API_KEY` alongside your Intervals.icu key. Restart Fitness after setting it. The two keys are for separate services. Fitness checks Garmin when you open the app, reusing results synced within the past five minutes. **Sync Garmin** requests a fresh check.
+Create a Garmin Personal API key and set `GARMIN_PERSONAL_API_KEY` alongside your Intervals.icu key. Restart Run Fatboy Run after setting it. The app checks Garmin when you open it and reuses results synced within the past five minutes. **Sync Garmin** requests a fresh check. [Garmin Personal API FAQ](https://developer.garmin.com/gc-developer-program/personal/personal-faq/)
 
-**This Week** shows the full Monday-to-Sunday calendar and totals for planned and completed distance. Completed distance counts Garmin runs on the day you actually ran them. Tap a scheduled workout to review its steps, confirm a match, or correct it. Choose **No match** to unlink a run. An automatic match requires an unambiguous run of roughly the planned distance on the scheduled date.
+**Today** shows the scheduled workout or the next run on a rest day. **This Week** shows the Monday-to-Sunday calendar and planned and completed distance. Tap a workout to see its steps and publishing status, preview a move or skip, or correct a Garmin match. Completed distance counts Garmin runs on the day you ran them. Choose **No match** to unlink a run. An automatic match requires an unambiguous run of roughly the planned distance on the scheduled date.
 
 Matched runs get an automatic **Run review** with planned and actual distance, recorded time, and average pace. Start your scheduled interval workout on the watch to record its laps and steps. When those steps line up with the plan, the review compares each rep against its pace range and identifies short or missing reps. It shows the whole-run summary if the splits are unavailable. With the Garmin key configured, the server checks every 15 minutes while it is running, including when the app is closed. Set `GARMIN_SYNC_MINUTES=0` to use only app-open and manual sync.
 
-After a continuous race or time trial, open **Review tempo pace** and choose the imported run, or enter the race distance and finish time directly. Use only the result for the uninterrupted effort. Fitness excludes known interval workouts and checks Garmin workout details before using an imported run. Interval performance is shown in the separate **Run review**. Applying the pace suggestion updates future tempo efforts. If your plan is already published, Fitness sends the new targets to Intervals.icu under the existing workout IDs. Use **Retry or update sync** if a publish is pending. Easy and long runs continue to use effort cues.
+**Pace Insights** looks for a pattern across three comparable tempo workouts with the current target range, complete Garmin splits and an effort check-in. Review and approve a suggested change to apply it. **Review tempo pace** also accepts a continuous race or time-trial result or a manual pace target. If the plan is already published, the app sends approved targets for future tempo reps to Intervals.icu under the existing workout IDs. Use **Retry Garmin update** if a change is pending. Easy runs and the easy portions of long runs use effort cues.
+
+**Weekly review** compares the previous full marathon training week with your Garmin mileage. Record how you recovered and whether scheduling caused you to miss runs. Preview the recommendation and approve any changes for the next full training week.
+
+Before the taper, base and easier marathon weeks can include a short tempo check. Weekly review shows recorded splits from the previous week’s tempo, intervals or marathon-pace block.
+
+Open **Easy pace** to enter a comfortable starting pace or confirm three recent easy runs and use the suggested range. Log how easy runs felt to get an updated suggestion in **Weekly review**. The range appears in the app, and the Garmin workout uses conversational effort.
+
+## Race forecast and workout adjustments
+
+The plan preview shows your original finish-time goal, the working target, the benchmark estimate and a week-by-week progression. Enter a continuous race or time trial from the past 12 weeks when setting up the plan, or add an eligible Garmin activity or manual result under **Race forecast**. A recent result at your goal distance gets priority. For a marathon, the estimate can also use a 10K or half marathon and your recent weekly training distance. Conditional milestones depend on your training and future benchmark results. [Race-time prediction study](https://pmc.ncbi.nlm.nih.gov/articles/PMC5000509/#Sec24)
+
+After a structured run syncs, **Latest workout review** considers its work splits, effort rating and comparable sessions. Two successful sessions can support a longer workout or a pace change of up to five seconds per kilometre within the current benchmark. Hard effort or repeated misses can support easing the next session. Use **Preview workout change** to review the dates and targets before approving. Published updates use the original Intervals.icu workout IDs.
+
+If the evidence and remaining race-specific sessions suggest your goal is out of reach, the app shows a suggested pace and finish time. Choose **Keep goal** or preview and adopt the suggestion as your working target. Your original goal remains visible in the forecast.
 
 ## Deploy from GitHub to a Raspberry Pi
 
-Keep `Fitness/` inside your private GitHub repository. Review staged files with `git status --short` before publishing. The `.env` file, database, and backups stay on your machine. Clone the repository on the Pi using your normal GitHub SSH access or a read-only deploy key.
+Download the source to the Pi or clone the repository using your GitHub access. Keep credentials, the database and backups in the private installation directory.
 
 Use 64-bit Raspberry Pi OS, Docker Engine 28 or newer, and the Docker Compose plugin. `dpkg --print-architecture` should report `arm64`, and `docker compose version` should succeed. Sign the Pi and iPhone in to the same Tailscale network. [Docker installation for Debian and 64-bit Raspberry Pi OS](https://docs.docker.com/engine/install/debian/) · [Tailscale on iPhone](https://tailscale.com/docs/install/ios)
 
@@ -68,7 +103,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Edit `.env` on the Pi. Set a strong `FITNESS_PASSWORD` of at least 12 characters for the `runner` login. Enter your two API keys and keep `FITNESS_TIMEZONE=Europe/London` for a UK training calendar. If `id -u` or `id -g` differs from `1000`, set `FITNESS_UID` and `FITNESS_GID` to the numbers reported. Keep the data directory owned by that user.
+Edit `.env` on the Pi. Set a strong `FITNESS_PASSWORD` of at least 12 characters for the `runner` login. Set `FITNESS_TIMEZONE` for your training calendar and add API keys for the services you use. If `id -u` or `id -g` differs from `1000`, set `FITNESS_UID` and `FITNESS_GID` to the numbers reported. Keep the data directory owned by that user.
 
 ```bash
 docker compose config --quiet
@@ -78,6 +113,6 @@ curl --fail http://127.0.0.1:8080/healthz
 sudo tailscale serve --bg http://127.0.0.1:8080
 ```
 
-Follow any Tailscale prompts to enable HTTPS. Open the private address printed by Serve in iPhone Safari, sign in as `runner`, and choose **Add to Home Screen → Open as Web App**. Test on mobile data with Tailscale connected. The Pi needs to be online while you use Fitness. Previously published workouts can still sync when it is offline. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Apple’s web app guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27)
+Follow any Tailscale prompts to enable HTTPS. Open the private address printed by Serve in iPhone Safari, sign in as `runner`, and choose **Add to Home Screen → Open as Web App**. Test on mobile data with Tailscale connected. The Pi needs to be online while you use Run Fatboy Run. Previously published workouts can still sync when it is offline. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Apple’s web app guide](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/27/ios/27)
 
-For updates, run `git pull --ff-only` and `docker compose up -d --build` from the Pi checkout. The `data/` directory persists across rebuilds. To back up the database, stop Fitness with `docker compose stop`, copy `data/fitness.sqlite` to a private backup location, then run `docker compose start`. To restore, stop the service, save a copy of the current database, place the backup at `data/fitness.sqlite` with the configured ownership, then start the service. To move an existing desktop plan, stop the desktop server and transfer its database privately into the Pi’s `data/` directory before first startup.
+For updates, run `git pull --ff-only` and `docker compose up -d --build` from the Pi checkout. The `data/` directory persists across rebuilds. To back up the database, stop the app with `docker compose stop`, copy `data/fitness.sqlite` to a private backup location, then run `docker compose start`. To restore, stop the service, save a copy of the current database, place the backup at `data/fitness.sqlite` with the configured ownership, then start the service. To move an existing desktop plan, stop the desktop server and transfer its database privately into the Pi’s `data/` directory before first startup.
