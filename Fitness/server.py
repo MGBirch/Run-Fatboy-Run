@@ -70,7 +70,7 @@ def manual_pace_seconds(value):
     return pace
 
 
-def daily_schedule(plan, today, matches, *, include_ids=False):
+def daily_schedule(plan, today, matches, activities, *, include_ids=False):
     date = today.isoformat()
     result = {"date": date, "status": "no_plan", "workout": None, "nextWorkout": None}
     if not plan:
@@ -79,6 +79,8 @@ def daily_schedule(plan, today, matches, *, include_ids=False):
     def summary(item):
         workout = {"date": item["date"], "kind": workout_name(item),
                    "metres": item["metres"], "completed": item["id"] in matches}
+        if workout["completed"]:
+            workout["actualMetres"] = activities[matches[item["id"]]]["metres"]
         if include_ids:
             workout["id"] = item["id"]
         return workout
@@ -118,7 +120,8 @@ class FitnessServer(ThreadingHTTPServer):
         state = self.load()
         today = self.today()
         midnight = datetime.combine(today + timedelta(days=1), time.min, self.timezone)
-        return {**daily_schedule(state["plan"], today, matched_runs(state)), "nextMidnight": midnight.isoformat()}
+        summary = daily_schedule(state["plan"], today, matched_runs(state), state["activities"])
+        return {**summary, "nextMidnight": midnight.isoformat()}
 
     def load(self):
         with closing(sqlite3.connect(self.database)) as db:
@@ -184,7 +187,7 @@ class FitnessServer(ThreadingHTTPServer):
                    if needs_publish(item, workout_fingerprint(item))] if plan else []
         return {"plan": state["plan"], "cleanupPending": len(state["retired"]),
                 "connected": self.intervals is not None, "today": today.isoformat(),
-                "daily": daily_schedule(plan, today, matches, include_ids=True),
+                "daily": daily_schedule(plan, today, matches, state["activities"], include_ids=True),
                 "pendingWorkouts": pending,
                 "garminBaseline": garmin_baseline(state, today, self.timezone),
                 "marathonSummary": marathon_summary(plan["workouts"], plan["marathon"])

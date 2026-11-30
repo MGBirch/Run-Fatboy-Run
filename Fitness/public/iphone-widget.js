@@ -47,9 +47,16 @@ async function fetchToday(settings) {
   const date = formatDate(data.date);
   const midnight = Date.parse(data.nextMidnight);
   switch (data.status) {
-    case "workout":
-      return {date, midnight, title: data.workout.kind,
-        detail: `${formatDistance(data.workout.metres)}${data.workout.completed ? " · Done" : ""}`};
+    case "workout": {
+      const {completed, kind, metres, actualMetres} = data.workout;
+      const distance = formatDistance(metres);
+      if (completed) {
+        const planned = `Planned ${distance}`;
+        const detail = Number.isFinite(actualMetres) ? `Ran ${formatDistance(actualMetres)}\n${planned}` : planned;
+        return {date, midnight, completed, title: "✓ Run complete", detail};
+      }
+      return {date, midnight, title: kind, detail: distance};
+    }
     case "rest": {
       const next = data.nextWorkout;
       return {date, midnight, title: "Rest day", detail: next
@@ -74,16 +81,16 @@ function addLine(widget, value, font, colour, lines) {
 
 function renderWidget(summary, settings) {
   const widget = new ListWidget();
-  widget.backgroundColor = new Color("#111318");
+  widget.backgroundColor = new Color(summary.completed ? "#101915" : "#111318");
   widget.setPadding(13, 13, 13, 13);
   const now = Date.now();
   const refresh = Number.isFinite(summary.midnight) ? Math.min(summary.midnight, now + refreshInterval) : now + refreshInterval;
   widget.refreshAfterDate = new Date(Math.max(now, refresh));
   if (settings) widget.url = `${settings.origin}/#today`;
 
-  addLine(widget, summary.date || "Run Fatboy Run", Font.semiboldSystemFont(12), "#d2f974", 1);
+  addLine(widget, summary.date || "Run Fatboy Run", Font.semiboldSystemFont(12), "#9ba6b4", 1);
   widget.addSpacer(7);
-  addLine(widget, summary.title, Font.boldSystemFont(21), "#f2f4f8", 2);
+  addLine(widget, summary.title, Font.boldSystemFont(21), summary.completed ? "#a3c4ad" : "#f2f4f8", 2);
   if (summary.detail) {
     widget.addSpacer(5);
     addLine(widget, summary.detail, Font.systemFont(12), "#b9c0cb", 3);

@@ -396,7 +396,7 @@ class PlannerTests(unittest.TestCase):
         self.server.widget_token = "widget-fixture"
         self.seed_plan()
 
-        def check(status, item=None, completed=False):
+        def check(status, item=None, actual_metres=None):
             before = self.server.load()
             summary = self.api("/api/widget/today", authorization="Bearer widget-fixture")
             daily = self.api("/api/state")["daily"]
@@ -405,8 +405,11 @@ class PlannerTests(unittest.TestCase):
             field = "workout" if status == "workout" else "nextWorkout"
             if item:
                 self.assertEqual(daily[field].pop("id"), item["id"])
-                self.assertEqual(summary[field], {"date": item["date"], "kind": item["kind"],
-                                                  "metres": item["metres"], "completed": completed})
+                expected = {"date": item["date"], "kind": item["kind"], "metres": item["metres"],
+                            "completed": actual_metres is not None}
+                if actual_metres is not None:
+                    expected["actualMetres"] = actual_metres
+                self.assertEqual(summary[field], expected)
             midnight = summary.pop("nextMidnight")
             self.assertEqual(summary, daily)
             self.assertEqual(self.server.load(), before)
@@ -426,9 +429,10 @@ class PlannerTests(unittest.TestCase):
         moved = {**self.tempo, "date": destination.isoformat()}
         check("workout", moved)
         state = self.server.load()
-        state["activities"]["completed"] = self.run_activity("completed", moved["metres"], moved["date"])
+        actual_metres = moved["metres"] + 120
+        state["activities"]["completed"] = self.run_activity("completed", actual_metres, moved["date"])
         self.server.save(state)
-        check("workout", moved, completed=True)
+        check("workout", moved, actual_metres=actual_metres)
 
         self.today = date.fromisoformat(state["plan"]["date"]) + timedelta(days=1)
         check("finished")
