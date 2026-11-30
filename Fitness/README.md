@@ -73,7 +73,7 @@ Matched runs get an automatic **Run review** with planned and actual distance, r
 
 **Pace Insights** looks for a pattern across three comparable tempo workouts with the current target range, complete Garmin splits and an effort check-in. Review and approve a suggested change to apply it. **Review tempo pace** also accepts a continuous race or time-trial result or a manual pace target. If the plan is already published, the app sends approved targets for future tempo reps to Intervals.icu under the existing workout IDs. Use **Retry Garmin update** if a change is pending. Easy runs and the easy portions of long runs use effort cues.
 
-**Weekly review** compares the previous full marathon training week with your Garmin mileage. Record how you recovered and whether scheduling caused you to miss runs. Preview the recommendation and approve any changes for the next full training week.
+**Weekly review** compares the last completed Monday–Sunday marathon training week with your Garmin mileage. Use **This week’s schedule** to see your current training. Record how you recovered and whether scheduling caused you to miss runs, then preview the recommendation for the date range shown on the button.
 
 Weekly review shows recorded splits from the previous week’s tempo, intervals or marathon-pace block.
 

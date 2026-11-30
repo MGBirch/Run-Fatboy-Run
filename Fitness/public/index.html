@@ -127,6 +127,7 @@
         <section id="weekly-review" class="panel marathon-panel" aria-labelledby="weekly-review-heading" hidden>
           <h2 id="weekly-review-heading">Weekly review</h2>
           <p id="weekly-review-dates" class="hint"></p>
+          <button id="weekly-review-schedule" type="button" class="insight-link">This week’s schedule</button>
           <dl class="review-metrics weekly-review-metrics">
             <div><dt>Planned</dt><dd id="weekly-planned"></dd></div>
             <div><dt>Completed</dt><dd id="weekly-actual"></dd></div>
@@ -135,7 +136,7 @@
           <p id="weekly-review-status" role="status"></p>
           <section aria-labelledby="weekly-pace-heading" class="training-form">
             <h3 id="weekly-pace-heading">Pace review</h3>
-            <p id="weekly-pace-empty" class="hint">No paced session scheduled for this week.</p>
+            <p id="weekly-pace-empty" class="hint">No paced session was scheduled for the week under review.</p>
             <ol id="weekly-pace-sessions" class="training-list"></ol>
           </section>
           <button id="weekly-review-sync" type="button" class="quiet" hidden>Sync Garmin</button>
@@ -154,7 +155,7 @@
                 <option value="other">Yes, another reason</option>
               </select>
             </label>
-            <button class="quiet" type="submit">Preview next week</button>
+            <button id="weekly-review-preview" class="quiet" type="submit">Preview training changes</button>
           </form>
         </section>
         <section id="pace-insights" class="panel insight-panel" aria-labelledby="insights-heading">

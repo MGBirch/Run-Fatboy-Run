@@ -67,6 +67,7 @@ function focusHeading(heading) {
 function openTab(hash) {
   if (hash !== location.hash) history.pushState(null, "", hash);
   focusHeading(renderTab());
+  if (hash === "#insights") refreshState();
 }
 
 async function api(path, values) {
@@ -619,19 +620,21 @@ function renderMarathon(plan) {
   const review = state.weeklyReview;
   byId("weekly-review").hidden = !review;
   if (!review) return;
-  byId("weekly-review-dates").textContent = weekLabel(review.start);
+  byId("weekly-review-dates").textContent = `Last completed week · ${weekLabel(review.start)}`;
+  byId("weekly-review-schedule").textContent = `This week’s schedule · ${weekLabel(monday(state.today))}`;
+  byId("weekly-review-preview").textContent = `Preview changes for ${weekLabel(review.targetStart)}`;
   renderWeeklyPace(review.paceSessions || []);
   byId("weekly-planned").textContent = kilometres(review.plannedMetres);
   byId("weekly-actual").textContent = review.status === "sync" ? "Sync needed" : kilometres(review.completedMetres);
   byId("weekly-longest").textContent = review.status === "sync" || !review.longestMetres ? "—" : kilometres(review.longestMetres);
   const status = {
-    ready: `${review.runCount} ${review.runCount === 1 ? "run" : "runs"} recorded. Review the week of ${weekLabel(review.targetStart)}.`,
+    ready: `${review.runCount} ${review.runCount === 1 ? "run" : "runs"} recorded for the week under review.`,
     reviewed: review.checkIn ? `${decisionLabels[review.checkIn.decision]} · ${review.checkIn.reason}${review.checkIn.practice?.metres ? ` Marathon practice ${practiceLabel(review.checkIn.practice)}.` : ""}` : "",
     upcoming: "Your review starts after your first completed training week.",
     taper: "There’s no full training week available for an adjustment.",
-    sync: state.garminConfigured ? "Sync Garmin to review this week’s recorded runs." : "Connect Garmin to compare this week with your recorded runs.",
-    no_runs: "Garmin has no recorded runs for this week. Log a check-in to record what happened.",
-    insufficient: "There’s too little recorded distance to suggest an adjustment this week.",
+    sync: state.garminConfigured ? "Sync Garmin to get the completed week’s recorded runs." : "Connect Garmin to compare planned and recorded runs.",
+    no_runs: "Garmin has no recorded runs for the week under review. Log a check-in to record what happened.",
+    insufficient: "The recorded distance for the completed week is too low to suggest a training change.",
   };
   byId("weekly-review-status").textContent = syncError && review.status === "sync" ? syncError : status[review.status];
   byId("weekly-review-form").hidden = !["ready", "no_runs"].includes(review.status);
@@ -643,7 +646,8 @@ function renderMarathonDialog() {
   if (!byId("marathon-dialog").open) return;
   const preview = marathonPreview;
   byId("marathon-dialog-title").textContent = {new: "Race plan preview", upgrade: "Rebuild marathon mileage",
-    weekly: "Next week’s training", refresh: "Refresh workouts", adjust: "Workout adjustment", goal: "Suggested race goal"}[marathonMode];
+    weekly: preview?.targetStart ? `Training changes for ${weekLabel(preview.targetStart)}` : "Upcoming training changes",
+    refresh: "Refresh workouts", adjust: "Workout adjustment", goal: "Suggested race goal"}[marathonMode];
   byId("upgrade-form").hidden = marathonMode !== "upgrade" || Boolean(preview);
   if (!byId("upgrade-form").hidden) renderGarminBaseline("upgrade");
   byId("marathon-proposal").hidden = !preview;
@@ -1257,7 +1261,7 @@ for (const link of trainingTabs) {
   });
 }
 window.addEventListener("hashchange", () => {
-  if (state?.plan && !setupOpen) focusHeading(renderTab());
+  if (state?.plan && !setupOpen) openTab(location.hash);
 });
 byId("setup-toggle").addEventListener("click", () => {
   byId("manage-plan").open = false;
@@ -1273,6 +1277,11 @@ byId("setup-back").addEventListener("click", () => {
 byId("previous").addEventListener("click", () => { weekStart = shiftDate(weekStart, -7); render(); });
 byId("next").addEventListener("click", () => { weekStart = shiftDate(weekStart, 7); render(); });
 byId("this-week").addEventListener("click", () => { weekStart = monday(state.today); render(); });
+byId("weekly-review-schedule").addEventListener("click", () => {
+  weekStart = monday(state.today);
+  renderWeek(state.plan);
+  openTab("#schedule");
+});
 async function refreshState() {
   if (!state?.plan || document.hidden || busy || setupOpen || document.querySelector("dialog[open]")) return;
   busy = true;
