@@ -9,7 +9,7 @@ from marathon_quality import (QUALITY_KINDS, as_easy, is_tempo_check, is_tune_up
 from planner import DISTANCES, parse_date, tempo_pace
 from race_profiles import (BENCHMARK_AGE, RACE_REPS, canonical_distance, original_pace,
                            practice_range, race_reference, specific_week, weeks_to_race, working_pace)
-from run_review import marathon_step
+from run_review import felt_weak, marathon_step
 
 
 def phases(plan):
@@ -105,7 +105,7 @@ def session_evidence(state, today, matches, reviews):
             elif near * 5 < len(splits) * 4:
                 status = "uneven"
             elif effort in ("easy", "moderate"):
-                status = "good"
+                status = "weak" if felt_weak(result.get("garminCheckIn")) else "good"
             else:
                 status = "effort"
         elif complete:
@@ -324,7 +324,8 @@ def adjustment(state, today, matches, evidence, result, weekly):
             return {**result_view, "reason": "Your splits support holding this workload and pace for now."}, []
     else:
         decision = "hold"
-        reason = "Repeat this workload until two comparable Garmin sessions support progressing."
+        reason = ("Repeat this workload after a Garmin check-in reported feeling weak." if "weak" in statuses
+                  else "Repeat this workload until two comparable Garmin sessions support progressing.")
         if candidate_level <= level and (not session_target(candidate) or session_target(candidate)[0] >= pace[0]):
             return {**result_view, "reason": reason}, []
     proposed = quality_candidate(plan, future, candidate, prior, level, pace,

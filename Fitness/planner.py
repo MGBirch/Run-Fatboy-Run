@@ -1,5 +1,6 @@
 from datetime import date
 from math import isfinite
+import re
 from uuid import uuid4
 
 
@@ -26,6 +27,18 @@ def number(value, minimum, maximum, label):
     if not isfinite(value) or not minimum <= value <= maximum:
         raise ValueError(f"{label.capitalize()} must be between {minimum} and {maximum}.")
     return value
+
+
+def duration_minutes(value, minimum, maximum, label):
+    if isinstance(value, str):
+        text = value.strip()
+        if not re.fullmatch(r"[0-9]{1,3}:[0-5][0-9](?::[0-5][0-9])?", text):
+            raise ValueError(f"Enter {label} as m:ss or h:mm:ss.")
+        seconds = 0
+        for part in text.split(":"):
+            seconds = seconds * 60 + int(part)
+        value = seconds / 60
+    return number(value, minimum, maximum, f"{label} in minutes")
 
 
 def step(label, metres, pace=None):
@@ -92,7 +105,7 @@ def generate(settings, today, marathon_baseline=None):
         raise ValueError("Use a race name of 80 characters or fewer.")
     goal = settings.get("goal")
     if goal is not None:
-        number(goal, 10, 900, "goal minutes")
+        goal = duration_minutes(goal, 10, 900, "goal time")
     volume = settings.get("volume", "steady")
     difficulty = settings.get("difficulty", "balanced")
     from race_profiles import VOLUME_GROWTH, benchmark, canonical_distance
@@ -103,6 +116,7 @@ def generate(settings, today, marathon_baseline=None):
     recent_km, recent_minutes = settings.get("recentKm"), settings.get("recentMinutes")
     tempo = None
     if recent_km is not None or recent_minutes is not None:
+        recent_minutes = duration_minutes(recent_minutes, 8, 900, "recent race time")
         tempo = tempo_pace(recent_km, recent_minutes)
 
     plan = {"id": uuid4().hex, "name": name.strip() or "Road race", "event": event,

@@ -3,9 +3,9 @@ from math import ceil
 
 from marathon import group_workouts, long_slot, monday, recent_runs, weekly_schedule
 from marathon_quality import QUALITY_KINDS, as_easy, race_specific
-from planner import DISTANCES, number, parse_date, step
+from planner import DISTANCES, duration_minutes, number, parse_date, step
 from race_profiles import specific_week
-from run_review import MARATHON_PACE_LABEL, marathon_step
+from run_review import MARATHON_PACE_LABEL, felt_weak, marathon_step
 
 
 MARATHON_METRES = DISTANCES["marathon"][0]
@@ -40,7 +40,7 @@ def make_benchmark(values, today, activity=None):
         date = values.get("date")
         distance = values.get("distance")
         metres = BENCHMARK_METRES.get(distance) if isinstance(distance, str) else None
-        seconds = round(number(values.get("minutes"), 8, 900, "result minutes") * 60)
+        seconds = round(duration_minutes(values.get("minutes"), 8, 900, "finish time") * 60)
     if not metres:
         raise ValueError("Choose a 10K, half marathon or marathon result.")
     if not recent_benchmark(date, today):
@@ -99,8 +99,9 @@ def practice_history(state, today, matches, reviews, current_week=None):
             continue
         week = monday(day).isoformat()
         completed_week = current_week if current_week and week == current_week["start"] else check_ins.get(week, {})
-        result = reviews.get(item["id"], {}).get("marathonBlock", {})
-        good = result.get("status") == "in_range" and completed_week.get("recovery") == "recovered"
+        result = reviews.get(item["id"], {})
+        good = (result.get("marathonBlock", {}).get("status") == "in_range"
+                and completed_week.get("recovery") == "recovered" and not felt_weak(result.get("garminCheckIn")))
         history.append({"date": day, "block": block, "good": good})
     return sorted(history, key=lambda item: item["date"], reverse=True)
 

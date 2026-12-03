@@ -3,7 +3,7 @@ from math import ceil
 
 from planner import parse_date, step
 from race_profiles import RACE_REPS
-from run_review import EFFORT_LABEL, INTERVAL_LABEL, RACE_PACE_LABEL, marathon_step
+from run_review import EFFORT_LABEL, INTERVAL_LABEL, RACE_PACE_LABEL, felt_weak, marathon_step
 
 
 QUALITY_KINDS = {"Tempo intervals", "Faster intervals", "Race pace intervals"}
@@ -118,9 +118,11 @@ def weekly_pace_report(plan, week, reviews, synced):
         else:
             status = "missed" if synced else "sync"
         kind = "Marathon-pace practice" if block else workout_name(item)
-        sessions.append({"id": item["id"], "date": item["date"], "kind": kind, "status": status, "planned": reps,
-                         "recorded": recorded,
-                         "effort": result.get("effort") if result else None})
+        session = {"id": item["id"], "date": item["date"], "kind": kind, "status": status, "planned": reps,
+                   "recorded": recorded, "effort": result.get("effort") if result else None}
+        if result and result.get("garminCheckIn"):
+            session["garminCheckIn"] = result["garminCheckIn"]
+        sessions.append(session)
     return sessions
 
 
@@ -151,17 +153,23 @@ def quality_evidence(state, today, matches, reviews, week, workout):
         day_parsed = parse_date(day)
         monday = (day_parsed - timedelta(days=day_parsed.weekday())).isoformat()
         recovery = week if monday == week["start"] else check_ins.get(monday, {})
-        splits = reviews.get(item["id"], {}).get("reps", [])
+        result = reviews.get(item["id"], {})
+        splits = result.get("reps", [])
         scored = [(planned["pace"], actual["pace"]) for planned, actual in zip(reps, splits)
                   if actual["status"] in ("in_range", "fast", "slow", "recorded")]
         near = sum(bool(target and target[0] - 5 <= pace <= target[-1] + 5) for target, pace in scored)
         splits_pace = [pace for _, pace in scored]
-        effort = state["tempoEfforts"].get(activity_id)
+        effort = result.get("effort")
+        check_in = result.get("garminCheckIn")
         recovered = recovery.get("recovery") == "recovered"
-        success = len(scored) == len(reps) and near * 5 >= len(reps) * 4 and recovered and effort in ("easy", "moderate")
-        sessions.append({"date": day, "workoutId": item["id"], "reps": len(reps), "completed": len(scored),
-                         "nearTarget": near, "paceSpread": max(splits_pace) - min(splits_pace) if splits_pace else None,
-                         "effort": effort, "recovered": recovered, "success": success})
+        success = (len(scored) == len(reps) and near * 5 >= len(reps) * 4 and recovered
+                   and effort in ("easy", "moderate") and not felt_weak(check_in))
+        session = {"date": day, "workoutId": item["id"], "reps": len(reps), "completed": len(scored),
+                   "nearTarget": near, "paceSpread": max(splits_pace) - min(splits_pace) if splits_pace else None,
+                   "effort": effort, "recovered": recovered, "success": success}
+        if check_in:
+            session["garminCheckIn"] = check_in
+        sessions.append(session)
     return sorted(sessions, key=lambda item: (item["date"], item["workoutId"]), reverse=True)
 
 

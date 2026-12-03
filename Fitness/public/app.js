@@ -12,6 +12,11 @@ const paceRange = (range) => !range ? "By effort"
   : range[0] === range[1] ? `${pace(range[0])}/km` : `${pace(range[0])}–${pace(range[1])}/km`;
 const duration = (seconds) => seconds >= 3600
   ? `${Math.floor(seconds / 3600)}:${pace(seconds % 3600).padStart(5, "0")}` : pace(seconds);
+function durationInput(value) {
+  const text = (value || "").trim();
+  if (!text) return null;
+  return /^[0-9]+(?:\.[0-9]+)?$/.test(text) ? Number(text) : text;
+}
 const qualityKinds = new Set(["Tempo intervals", "Faster intervals", "Race pace intervals"]);
 const workLabels = new Set(["Controlled tempo", "Faster interval", "Race pace interval"]);
 const easyEffortLabels = {easy: "Easy", moderate: "Moderate", hard: "Hard"};
@@ -24,6 +29,8 @@ let editingId;
 let reviewActivityId;
 let editingWorkout;
 let schedulePreview;
+let weekAdjustment;
+let weekAdjustmentPreview;
 let setupOpen = false;
 let busy = false;
 let suggestion;
@@ -94,8 +101,10 @@ async function api(path, values) {
 }
 
 function labelFor(workout) {
+  if (workout.pendingWeekPublish?.operation === "remove") return "Skipped · removal pending";
   if (workout.skipped) return workout.attempted ? "Skipped · sync pending" : "Skipped";
   if (state.matches[workout.id]) return "Completed";
+  if (workout.pendingWeekPublish?.operation === "update") return "Update pending";
   if (workout.date < state.today) return "No run matched";
   if (!state.pendingWorkouts.includes(workout.id)) return "Sent to Intervals.icu";
   return workout.attempted || state.plan.published ? "Update pending" : "Ready to publish";
@@ -174,6 +183,21 @@ function renderToday(plan) {
 
 const tempoEffortLabels = {easy: "Too easy", moderate: "About right", hard: "Too hard"};
 
+function garminCheckInText(checkIn) {
+  const parts = [];
+  if (checkIn.effort !== undefined) parts.push(`${checkIn.effort}/10 effort`);
+  if (checkIn.feeling) parts.push(`Felt ${checkIn.feeling.toLowerCase()}`);
+  return parts.join(" · ");
+}
+
+function effortText(session, labels) {
+  const checkIn = session.garminCheckIn;
+  const parts = [];
+  if (checkIn) parts.push(`Garmin · ${garminCheckInText(checkIn)}`);
+  if (checkIn?.effort === undefined && session.effort) parts.push(labels[session.effort]);
+  return parts.join(" · ");
+}
+
 function renderInsight() {
   const insight = state.paceInsight;
   const panel = byId("pace-insights");
@@ -203,7 +227,7 @@ function renderInsight() {
     const date = dateFormat.format(toDate(session.date));
     const result = insight.shift < 0 ? `${session.inRange + session.faster}/${session.reps} reps in range or faster`
       : `${session.slower}/${session.reps} reps slower than target`;
-    const link = appendText(item, "button", `${date} · ${tempoEffortLabels[session.effort]} · ${result}`, "insight-link");
+    const link = appendText(item, "button", `${date} · ${effortText(session, tempoEffortLabels)} · ${result}`, "insight-link");
     link.type = "button";
     link.addEventListener("click", () => {
       const workout = state.plan.workouts.find((entry) => entry.id === session.workoutId);
@@ -229,7 +253,8 @@ function renderReview(review, kind) {
   byId("run-review").hidden = !review;
   if (!review) return;
   const structured = qualityKinds.has(kind);
-  byId("effort-form").hidden = !structured && kind !== "Easy run" && kind !== "Long run";
+  const canRateEffort = structured || kind === "Easy run" || kind === "Long run";
+  byId("effort-form").hidden = !canRateEffort || review.garminCheckIn?.effort !== undefined;
   byId("effort-label").textContent = structured ? "How did the reps feel?" : "How did it feel?";
   const select = byId("run-effort");
   for (const option of Array.from(select.options).slice(1)) {
@@ -243,6 +268,7 @@ function renderReview(review, kind) {
     ["Recorded time", duration(review.seconds)], ["Average pace", `${pace(review.averagePace)}/km`],
   ];
   if (review.easyPace) fields.push(["Suggested easy pace", paceRange(review.easyPace)]);
+  if (review.garminCheckIn) fields.push(["Garmin check-in", garminCheckInText(review.garminCheckIn)]);
   for (const [label, value] of fields) {
     const item = appendText(metrics, "div", "");
     appendText(item, "dt", label);
@@ -341,6 +367,34 @@ function renderGarmin() {
   }
 }
 
+function canAdjustWorkout(item) {
+  return item.kind !== "Race day" && item.date >= state.today && item.date < state.plan.date && !state.matches[item.id];
+}
+
+function renderWeekPublishing(plan) {
+  const pending = state.pendingWeekChanges || [];
+  byId("week-publishing").hidden = !pending.length;
+  const list = byId("week-publishing-list");
+  list.replaceChildren();
+  for (const operation of pending) {
+    const item = appendText(list, "li", "");
+    const detail = appendText(item, "div", "");
+    const date = dateFormat.format(toDate(operation.date));
+    appendText(detail, "strong", `${operation.name} · ${date}`);
+    const status = operation.operation === "remove" ? "Removal pending" : "Update pending";
+    appendText(detail, "p", operation.error ? `${status} · ${operation.error}` : status, operation.error ? "error" : "hint");
+    const form = appendText(item, "form", "");
+    const button = appendText(form, "button", "Retry", "quiet");
+    button.type = "submit";
+    button.disabled = !state.connected || busy;
+    button.setAttribute("aria-label", `Retry ${operation.name} on ${date}`);
+    submit(form, async () => {
+      await api("schedule/week", {action: "retry", planId: plan.id, id: operation.id});
+      announce("Calendar change sent.");
+    });
+  }
+}
+
 function renderWeek(plan) {
   const current = monday(state.today);
   const first = [monday(plan.workouts[0].date), current].sort()[0];
@@ -357,6 +411,9 @@ function renderWeek(plan) {
 
   const inWeek = ({date}) => date >= weekStart && date <= end;
   const sessions = plan.workouts.filter(inWeek);
+  byId("adjust-week").hidden = !sessions.some(canAdjustWorkout);
+  byId("adjust-week").disabled = busy;
+  renderWeekPublishing(plan);
   const runs = state.activities.filter(inWeek);
   const sumDistance = (items) => kilometres(items.reduce((total, item) => total + item.metres, 0));
   byId("week-planned").textContent = sumDistance(sessions.filter((item) => !item.skipped));
@@ -599,8 +656,9 @@ function renderWeeklyPace(sessions) {
     const actual = session.status === "recorded"
       ? `Recorded ${session.recorded.map((rep) => rep.pace === undefined ? "missing" : `${pace(rep.pace)}/km${rep.status === "short" ? " (short)" : ""}`).join(", ")}`
       : statuses[session.status];
-    const effort = session.kind === "Marathon-pace practice" ? easyEffortLabels : tempoEffortLabels;
-    appendText(item, "span", `${actual}${session.effort ? ` · ${effort[session.effort]}` : ""}`);
+    const labels = session.kind === "Marathon-pace practice" ? easyEffortLabels : tempoEffortLabels;
+    const effort = effortText(session, labels);
+    appendText(item, "span", effort ? `${actual} · ${effort}` : actual);
   }
 }
 
@@ -689,7 +747,7 @@ function renderMarathonDialog() {
     const evidence = byId("marathon-easy-evidence");
     evidence.replaceChildren();
     for (const run of easy.evidence) {
-      appendText(evidence, "li", `${dateFormat.format(toDate(run.date))} · ${pace(run.pace)}/km · ${easyEffortLabels[run.effort]}`);
+      appendText(evidence, "li", `${dateFormat.format(toDate(run.date))} · ${pace(run.pace)}/km · ${effortText(run, easyEffortLabels)}`);
     }
   }
   const quality = preview.quality;
@@ -703,7 +761,8 @@ function renderMarathonDialog() {
     for (const session of quality.evidence) {
       const row = appendText(evidence, "li", "");
       appendText(row, "strong", dateFormat.format(toDate(session.date)));
-      const effort = session.effort ? ` · ${tempoEffortLabels[session.effort]}` : "";
+      const rating = effortText(session, tempoEffortLabels);
+      const effort = rating ? ` · ${rating}` : "";
       const spread = session.paceSpread === null ? "" : ` · ${session.paceSpread} sec/km spread`;
       appendText(row, "span", `${session.completed}/${session.reps} complete · ${session.nearTarget} near target${effort}${spread}`);
     }
@@ -822,7 +881,7 @@ function showWorkout(workout) {
   const matched = state.matches[workout.id];
   reviewActivityId = matched;
   const run = state.activities.find((item) => item.id === matched);
-  const canEdit = workout.kind !== "Race day" && workout.date >= state.today && !run;
+  const canEdit = canAdjustWorkout(workout);
   byId("schedule-actions").hidden = !canEdit;
   byId("skip-button").textContent = workout.skipped ? "Restore workout" : "Skip workout";
   form.hidden = true;
@@ -895,9 +954,11 @@ planForm.elements.event.addEventListener("change", render);
 submit(planForm, async () => {
   const values = new FormData(planForm);
   const data = Object.fromEntries(values);
-  for (const key of ["weekly", "longest", "goal", "recentKm", "recentMinutes", "longDay"]) {
+  for (const key of ["weekly", "longest", "recentKm", "longDay"]) {
     data[key] = data[key] === "" || data[key] === undefined ? null : Number(data[key]);
   }
+  data.goal = durationInput(data.goal);
+  data.recentMinutes = durationInput(data.recentMinutes);
   data.days = values.getAll("days").map(Number);
   data.useGarmin = garminFilledForms.has(planForm);
   if (state.plan) data.replaceId = state.plan.id;
@@ -978,7 +1039,7 @@ submit(goalBenchmarkForm, async () => {
   const fields = goalBenchmarkForm.elements;
   const values = fields.source.value === "garmin"
     ? {activityId: fields.activityId.value, continuous: fields.continuous.checked}
-    : {distance: fields.distance.value, date: fields.date.value, minutes: Number(fields.minutes.value)};
+    : {distance: fields.distance.value, date: fields.date.value, minutes: durationInput(fields.minutes.value)};
   const status = byId("goal-benchmark-status");
   status.textContent = "";
   status.classList.remove("error");
@@ -1176,6 +1237,118 @@ submit(byId("schedule-confirm"), async () => {
 editForm.elements.date.addEventListener("change", resetSchedulePreview);
 byId("schedule-discard").addEventListener("click", resetSchedulePreview);
 
+const weekAdjustForm = byId("adjust-week-form");
+
+function resetWeekAdjustmentPreview() {
+  weekAdjustmentPreview = null;
+  byId("adjust-week-preview").hidden = true;
+  byId("adjust-week-error").textContent = "";
+}
+
+function weekUnavailableDates() {
+  return Array.from(byId("adjust-week-unavailable").querySelectorAll("input:checked"), (input) => input.value);
+}
+
+function renderWeekAdjustmentPreview(preview) {
+  weekAdjustmentPreview = preview;
+  byId("adjust-week-distance").textContent = `${kilometres(preview.before.metres)} → ${kilometres(preview.after.metres)} planned`;
+  const list = byId("adjust-week-changes");
+  list.replaceChildren();
+  for (const change of preview.changes) {
+    const original = preview.before.sessions.find((item) => item.id === change.id);
+    const from = dateFormat.format(toDate(original.date));
+    const to = dateFormat.format(toDate(change.date));
+    const description = change.skipped ? `Skip ${from}` : original.skipped ? `Restore on ${to}` : `${from} → ${to}`;
+    appendText(list, "li", `${original.name} · ${description}`, "preview-changed");
+  }
+  if (!preview.changes.length) appendText(list, "li", "No changes to save.", "hint");
+  byId("adjust-week-save").disabled = !preview.changes.length;
+  byId("adjust-week-preview").hidden = false;
+  byId("adjust-week-preview-heading").scrollIntoView({block: "nearest"});
+}
+
+byId("adjust-week").addEventListener("click", () => {
+  const plan = state.plan;
+  const weekDates = days.map((_, index) => shiftDate(weekStart, index));
+  const sessions = plan.workouts.filter((item) => weekDates.includes(item.date));
+  const workouts = sessions.filter(canAdjustWorkout);
+  const fixedDates = new Set(sessions.filter((item) => !item.skipped && !canAdjustWorkout(item)).map((item) => item.date));
+  const dates = weekDates.filter((date) => date >= state.today && date < plan.date && !fixedDates.has(date));
+  const unavailable = byId("adjust-week-unavailable");
+  const editor = byId("adjust-week-workouts");
+  unavailable.replaceChildren();
+  editor.replaceChildren();
+  byId("adjust-week-dates").textContent = weekLabel(weekStart);
+  for (const date of dates) {
+    const label = appendText(unavailable, "label", "");
+    const input = appendText(label, "input", "");
+    input.type = "checkbox";
+    input.value = date;
+    appendText(label, "span", dateFormat.format(toDate(date)));
+  }
+  const selections = new Map();
+  for (const item of sessions) {
+    const title = `${workoutName(item)} · ${dateFormat.format(toDate(item.date))}`;
+    if (!workouts.includes(item)) {
+      appendText(editor, "p", title, "hint");
+      continue;
+    }
+    const label = appendText(editor, "label", title);
+    const select = appendText(label, "select", "");
+    select.add(new Option("Skip workout", "skip"));
+    for (const date of dates) select.add(new Option(dateFormat.format(toDate(date)), date));
+    select.value = item.skipped ? "skip" : item.date;
+    selections.set(item.id, select);
+  }
+  weekAdjustment = {planId: plan.id, start: weekStart, workouts, selections};
+  resetWeekAdjustmentPreview();
+  byId("adjust-week-dialog").showModal();
+});
+
+weekAdjustForm.addEventListener("change", resetWeekAdjustmentPreview);
+
+const weekAdjustmentError = (error) => {
+  resetWeekAdjustmentPreview();
+  byId("adjust-week-error").textContent = error.message;
+};
+
+submit(weekAdjustForm, async (event) => {
+  resetWeekAdjustmentPreview();
+  const {planId, start, workouts, selections} = weekAdjustment;
+  const unavailableDates = weekUnavailableDates();
+  const action = event.submitter?.value || "preview";
+  const request = {planId, weekStart: start, unavailableDates, action};
+  if (action === "preview") {
+    request.changes = [];
+    for (const item of workouts) {
+      const chosen = selections.get(item.id).value;
+      const skipped = chosen === "skip";
+      const date = skipped ? item.date : chosen;
+      if (date !== item.date || skipped !== item.skipped) request.changes.push({id: item.id, date, skipped});
+    }
+  }
+  const {weekPreview} = await api("schedule/week", request);
+  if (action === "propose") {
+    const proposed = new Map(weekPreview.changes.map((item) => [item.id, item]));
+    for (const item of workouts) {
+      const choice = proposed.get(item.id) || item;
+      selections.get(item.id).value = choice.skipped ? "skip" : choice.date;
+    }
+  }
+  renderWeekAdjustmentPreview(weekPreview);
+}, weekAdjustmentError);
+
+submit(byId("adjust-week-confirm"), async () => {
+  if (!weekAdjustmentPreview) return;
+  const {planId, start} = weekAdjustment;
+  const {changes, token} = weekAdjustmentPreview;
+  const result = await api("schedule/week", {action: "apply", planId, weekStart: start,
+    unavailableDates: weekUnavailableDates(), changes, token});
+  byId("adjust-week-dialog").close();
+  const pending = result.pendingWeekChanges.filter((operation) => changes.some((item) => item.id === operation.id));
+  announce(pending.length ? "Week saved. Some calendar changes are pending." : "Week saved.", Boolean(pending.length));
+}, weekAdjustmentError);
+
 submit(byId("insight-form"), async (event) => {
   if (state.paceInsight?.status !== "suggestion") return;
   const action = event.submitter?.value || "accept_insight";
@@ -1208,7 +1381,7 @@ submit(byId("pace-form"), async () => {
   const source = byId("pace-source").value;
   let benchmark;
   if (source === "target") benchmark = {manualFast: byId("tempo-fast").value, manualSlow: byId("tempo-slow").value};
-  else if (source === "manual") benchmark = {benchmarkKm: Number(byId("benchmark-km").value), benchmarkMinutes: Number(byId("benchmark-minutes").value)};
+  else if (source === "manual") benchmark = {benchmarkKm: Number(byId("benchmark-km").value), benchmarkMinutes: durationInput(byId("benchmark-minutes").value)};
   else benchmark = {activityId: byId("pace-activity").value, continuous: byId("pace-continuous").checked};
   const result = await api("pace", {planId: state.plan.id, ...benchmark, action: "preview"});
   suggestion = result.suggestion;

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -27,6 +27,22 @@ from server import FitnessServer
 
 
 class GarminTests(unittest.TestCase):
+    def test_activity_check_in_normalizes_independent_ratings(self):
+        garmin = Garmin("garmin-fixture")
+        samples = [
+            ({"directWorkoutRpe": 65, "directWorkoutFeel": 75}, {"effort": 6.5, "feeling": "Strong"}),
+            ({"directWorkoutRpe": 0, "directWorkoutFeel": 0}, {"effort": 0, "feeling": "Very weak"}),
+            ({"directWorkoutRpe": None, "directWorkoutFeel": 25}, {"feeling": "Weak"}),
+            ({"directWorkoutRpe": 40, "directWorkoutFeel": 10}, {"effort": 4}),
+            ({"directWorkoutRpe": 101, "directWorkoutFeel": False}, {}),
+        ]
+        for summary, expected in samples:
+            with self.subTest(summary=summary), patch.object(garmin, "api_read", return_value={"summaryDTO": summary}) as read:
+                self.assertEqual(garmin.activity_check_in("42"), expected)
+                read.assert_called_once_with("/activity-service/activity/42", "application/json", json.load)
+        with patch.object(garmin, "api_read", return_value=[]), self.assertRaises(GarminError):
+            garmin.activity_check_in("42")
+
     def test_garmin_identifies_recoveries_and_repeats(self):
         garmin = Garmin("garmin-fixture")
         workouts = [
@@ -319,6 +335,7 @@ class PlannerTests(unittest.TestCase):
         self.relay = Relay()
         self.garmin = Mock()
         self.garmin.activity_has_intervals.return_value = False
+        self.garmin.activity_check_in.return_value = {}
         self.server = FitnessServer(("127.0.0.1", 0), Path(directory.name) / "fitness.sqlite",
                                     ZoneInfo("Europe/London"), "fixture-password", self.relay, self.garmin)
         self.addCleanup(self.server.server_close)
@@ -546,6 +563,15 @@ class PlannerTests(unittest.TestCase):
         self.server.save(state)
         self.assertEqual(self.api("/api/state")["raceOutlook"]["recommendation"]["status"], "pending")
         state["workoutSplits"] = splits
+        state["garminCheckIns"] = {item["id"]: {"checkIn": {"effort": 6, "feeling": "Strong"}} for item in prior}
+        state["tempoEfforts"] = {}
+        latest = state["garminCheckIns"][prior[-1]["id"]]["checkIn"]
+        latest["feeling"] = "Weak"
+        self.server.save(state)
+        held = self.api("/api/state")["raceOutlook"]["recommendation"]
+        self.assertEqual(held["status"], "hold")
+        self.assertIn("feeling weak", held["reason"])
+        latest["feeling"] = "Strong"
         self.server.save(state)
         recommendation = self.api("/api/state")["raceOutlook"]["recommendation"]
         self.assertEqual(recommendation["status"], "progress")
@@ -709,9 +735,15 @@ class PlannerTests(unittest.TestCase):
                 if item["kind"] == "Easy run":
                     newest_easy.append(item["id"])
         rated = newest_easy[-3:]
-        state["runEfforts"] = {activity: "easy" for activity in rated}
+        state["garminCheckIns"] = {activity: {"checkIn": {"effort": 3, "feeling": "Normal"}} for activity in rated}
+        latest_check_in = state["garminCheckIns"][rated[-1]]["checkIn"]
+        latest_check_in["feeling"] = "Weak"
         self.server.save(state)
         values = {"planId": plan["id"], "mode": "weekly", "recovery": "recovered"}
+        held = self.api("/api/marathon", {**values, "action": "preview"})["marathonPreview"]
+        self.assertEqual(held["easyPace"]["range"], [335, 365])
+        latest_check_in["feeling"] = "Normal"
+        self.server.save(state)
         preview = self.api("/api/marathon", {**values, "action": "preview"})["marathonPreview"]
         self.assertEqual(preview["easyPace"]["range"], [330, 360])
         self.assertFalse(preview["willPublish"])
@@ -723,6 +755,7 @@ class PlannerTests(unittest.TestCase):
 
         state = self.server.load()
         state["easyPaceMarks"] = {}
+        state["garminCheckIns"] = {}
         state["runEfforts"] = {activity: "moderate" for activity in rated}
         self.server.save(state)
         preview = self.api("/api/marathon", {**values, "action": "preview"})["marathonPreview"]
@@ -1056,6 +1089,168 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(skipped["metres"], self.tempo["metres"])
         self.assertFalse(self.relay.updated)
 
+    def seed_adjustable_week(self, *, published=False):
+        start = date(2026, 11, 30)
+        self.server.today = lambda: start
+        workouts = [workout(start + timedelta(days=offset), kind, [step("Running", metres)])
+                    for offset, kind, metres in [(-1, "Long run", 11000), (1, "Tempo intervals", 8000),
+                                                 (3, "Easy run", 5000), (5, "Long run", 12000),
+                                                 (6, "Easy run", 4000), (7, "Tempo intervals", 7000)]]
+        if published:
+            for item in workouts:
+                # Older saves recorded sentDate instead of a payload fingerprint.
+                item.update(sentDate=item["date"], attempted=True, remoteId=f"fitness-{item['id']}")
+            self.relay.send(workouts)
+        plan = {"id": "plan", "name": "Fixture", "event": "10k", "date": (start + timedelta(weeks=8)).isoformat(),
+                "published": published, "workouts": workouts}
+        self.server.save({"plan": plan, "retired": []})
+        return start, workouts, {"planId": "plan", "weekStart": start.isoformat()}
+
+    def test_adjust_week_validates_swaps_against_the_final_calendar_and_week_boundaries(self):
+        start, workouts, values = self.seed_adjustable_week()
+        _, tempo, easy, long_run, sunday, _ = workouts
+        path = "/api/schedule/week"
+        move = {"id": tempo["id"], "date": easy["date"], "skipped": False}
+        occupied = self.api(path, {**values, "action": "preview", "changes": [move]}, expected=400)
+        self.assertIn("already a run", occupied["error"])
+
+        changes = [move, {"id": easy["id"], "date": tempo["date"], "skipped": False}]
+        preview = self.api(path, {**values, "action": "preview", "changes": changes})["weekPreview"]
+        self.assertEqual((preview["before"]["metres"], preview["after"]["metres"]), (29000, 29000))
+        self.assertEqual(self.server.load()["plan"]["workouts"], workouts)
+        self.assertFalse(self.relay.updated)
+        result = self.api(path, {**values, "action": "apply", "changes": changes, "token": preview["token"]})
+        swapped = {item["id"]: item["date"] for item in result["plan"]["workouts"]}
+        self.assertEqual((swapped[tempo["id"]], swapped[easy["id"]]), (easy["date"], tempo["date"]))
+        self.assertEqual(result["pendingWeekChanges"], [])
+
+        for changes in [
+            [{"id": long_run["id"], "date": sunday["date"], "skipped": False},
+             {"id": sunday["id"], "date": long_run["date"], "skipped": False}],
+            [{"id": tempo["id"], "date": start.isoformat(), "skipped": False}],
+        ]:
+            conflict = self.api(path, {**values, "action": "preview", "changes": changes}, expected=400)
+            self.assertIn("Leave a day between demanding sessions", conflict["error"])
+
+    def test_adjust_week_suggests_skips_when_space_runs_out_and_rejects_stale_matches(self):
+        start, workouts, values = self.seed_adjustable_week()
+        _, tempo, easy, long_run, sunday, _ = workouts
+        path = "/api/schedule/week"
+        available = {tempo["date"], long_run["date"]}
+        dates = [(start + timedelta(days=offset)).isoformat() for offset in range(7)]
+        unavailable = [day for day in dates if day not in available]
+        request = {**values, "unavailableDates": unavailable}
+        preview = self.api(path, {**request, "action": "propose"})["weekPreview"]
+        self.assertEqual(preview["after"]["metres"], 20000)
+        self.assertEqual({item["id"] for item in preview["changes"] if item["skipped"]}, {easy["id"], sunday["id"]})
+        initial = self.server.load()
+        initial["activities"]["42"] = self.run_activity("42", easy["metres"], easy["date"])
+        self.server.save(initial)
+        stale = self.api(path, {**request, "action": "apply", "changes": preview["changes"],
+                                "token": preview["token"]}, expected=400)
+        self.assertIn("Preview the week again", stale["error"])
+        self.assertEqual(self.server.load(), initial)
+        self.assertFalse(self.relay.updated)
+
+    def test_adjust_week_persists_all_operations_and_retries_only_unconfirmed_items(self):
+        _, workouts, values = self.seed_adjustable_week(published=True)
+        _, tempo, easy, long_run, sunday, other = workouts
+        path = "/api/schedule/week"
+        changes = [{"id": tempo["id"], "date": easy["date"], "skipped": False},
+                   {"id": easy["id"], "date": tempo["date"], "skipped": False},
+                   {"id": long_run["id"], "date": long_run["date"], "skipped": True},
+                   {"id": sunday["id"], "date": sunday["date"], "skipped": True}]
+        preview = self.api(path, {**values, "action": "preview", "changes": changes})["weekPreview"]
+        expected = {tempo["id"]: "update", easy["id"]: "update", long_run["id"]: "remove", sunday["id"]: "remove"}
+        send, remove = self.relay.send, self.relay.remove
+        removals = []
+
+        def partial_removal(items):
+            key = items[0]["id"]
+            removals.append(key)
+            if len(removals) == 1:
+                saved = {item["id"]: item for item in self.server.load()["plan"]["workouts"]}
+                self.assertEqual({key: item["pendingWeekPublish"]["operation"] for key, item in saved.items()
+                                  if "pendingWeekPublish" in item}, expected)
+                for change in changes:
+                    self.assertEqual((saved[change["id"]]["date"], saved[change["id"]]["skipped"]),
+                                     (change["date"], change["skipped"]))
+            remove(items)
+            if key == long_run["id"]:
+                raise PublishError("Removal response was lost.")
+
+        def partial_update(items):
+            confirmed = send(items)
+            return {f"fitness-{tempo['id']}": confirmed[f"fitness-{tempo['id']}"]}
+
+        with patch.object(self.relay, "remove", side_effect=partial_removal) as removed, \
+                patch.object(self.relay, "send", side_effect=partial_update) as updated:
+            result = self.api(path, {**values, "action": "apply", "changes": changes, "token": preview["token"]})
+            self.assertEqual(removed.call_count, 2)
+            self.assertEqual({item["id"] for item in updated.call_args.args[0]}, {tempo["id"], easy["id"]})
+        pending = {item["id"]: item for item in result["pendingWeekChanges"]}
+        self.assertEqual(set(pending), {easy["id"], long_run["id"]})
+        self.assertIn("did not confirm", pending[easy["id"]]["error"])
+        self.assertIn("response was lost", pending[long_run["id"]]["error"])
+        self.assertEqual(result["pendingWeekChanges"], self.api("/api/state")["pendingWeekChanges"])
+        self.assertIn(f"fitness-{other['id']}", self.relay.updated)
+
+        with patch.object(self.relay, "send", wraps=send) as updated, patch.object(self.relay, "remove", wraps=remove) as removed:
+            result = self.api(path, {**values, "action": "retry", "id": easy["id"]})
+            self.assertEqual([item["id"] for item in updated.call_args.args[0]], [easy["id"]])
+            removed.assert_not_called()
+            self.assertEqual([item["id"] for item in result["pendingWeekChanges"]], [long_run["id"]])
+            result = self.api(path, {**values, "action": "retry", "id": long_run["id"]})
+            self.assertEqual([item["id"] for item in removed.call_args.args[0]], [long_run["id"]])
+            updated.assert_called_once()
+            self.assertEqual(result["pendingWeekChanges"], [])
+
+    def test_adjust_week_restores_a_workout_after_an_unconfirmed_removal(self):
+        _, workouts, values = self.seed_adjustable_week(published=True)
+        item = workouts[3]
+        path = "/api/schedule/week"
+        change = {"id": item["id"], "date": item["date"], "skipped": True}
+        self.relay.fail_removal = True
+        preview = self.api(path, {**values, "action": "preview", "changes": [change]})["weekPreview"]
+        skipped = self.api(path, {**values, "action": "apply", "changes": [change], "token": preview["token"]})
+        self.assertEqual(skipped["pendingWeekChanges"][0]["operation"], "remove")
+        self.assertNotIn(f"fitness-{item['id']}", self.relay.updated)
+
+        change["skipped"] = False
+        preview = self.api(path, {**values, "action": "preview", "changes": [change]})["weekPreview"]
+        restored = self.api(path, {**values, "action": "apply", "changes": [change], "token": preview["token"]})
+        self.assertEqual(restored["pendingWeekChanges"], [])
+        self.assertIn(f"fitness-{item['id']}", self.relay.updated)
+
+    def test_clock_times_round_trip_as_exact_seconds_and_numeric_minutes_still_work(self):
+        start = self.today
+        setup = {"event": "half", "date": (start + timedelta(weeks=12)).isoformat(), "weekly": 30,
+                 "longest": 12, "days": [1, 3, 6], "longDay": 6, "goal": "1:45:30",
+                 "recentKm": 21.1, "recentMinutes": "1:45:30", "recentDate": (start - timedelta(days=5)).isoformat()}
+        preview = self.api("/api/plan", {**setup, "action": "preview"})["marathonPreview"]
+        self.assertEqual(preview["outlook"]["workingSeconds"], 6330)
+        self.api("/api/plan", {**setup, "action": "apply", "token": preview["token"]})
+        reloaded = self.api("/api/state")
+        self.assertEqual(reloaded["plan"]["goal"], 105.5)
+        self.assertEqual(reloaded["raceOutlook"]["workingSeconds"], 6330)
+        self.assertEqual(reloaded["raceOutlook"]["benchmark"]["seconds"], 6330)
+
+        plan_id = reloaded["plan"]["id"]
+        benchmark = {"planId": plan_id, "mode": "benchmark", "action": "save",
+                     "date": start.isoformat(), "distance": "half"}
+        saved = self.api("/api/race-plan", {**benchmark, "minutes": "105:30"})
+        self.assertEqual(saved["plan"]["raceProgress"]["benchmarks"][0]["seconds"], 6330)
+        saved = self.api("/api/race-plan", {**benchmark, "minutes": 105.5})
+        self.assertEqual(saved["plan"]["raceProgress"]["benchmarks"][0]["seconds"], 6330)
+        invalid = self.api("/api/race-plan", {**benchmark, "minutes": "1:45:60"}, expected=400)
+        self.assertIn("Enter finish time as m:ss or h:mm:ss", invalid["error"])
+
+        review = {"planId": plan_id, "action": "preview", "benchmarkKm": 21.1}
+        clock = self.api("/api/pace", {**review, "benchmarkMinutes": "1:45:30"})["suggestion"]
+        numeric = self.api("/api/pace", {**review, "benchmarkMinutes": 105.5})["suggestion"]
+        self.assertEqual(clock, numeric)
+        self.assertEqual(round(clock["benchmarkMinutes"] * 60), 6330)
+
     def seed_insight(self, pace_seconds):
         self.seed_plan()
         state = self.server.load()
@@ -1088,6 +1283,20 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(list(self.relay.updated), [f"fitness-{self.tempo['id']}"])
         self.assertEqual(result["plan"]["workouts"][0]["steps"][1]["pace"], [320, 335])
         self.assertEqual(result["paceInsight"]["status"], "waiting")
+
+    def test_garmin_check_ins_supply_tempo_evidence_and_hold_after_a_weak_run(self):
+        previous = self.seed_insight(325)
+        self.garmin.runs.return_value = {}
+        self.garmin.activity_check_in.return_value = {"effort": 3, "feeling": "Normal"}
+        result = self.api("/api/activities/sync", {"automatic": True})
+        insight = result["paceInsight"]
+        self.assertEqual((insight["status"], insight["shift"]), ("suggestion", -5))
+        self.assertEqual([session["garminCheckIn"]["effort"] for session in insight["evidence"]], [3, 3, 3])
+        state = self.server.load()
+        state["garminCheckIns"][previous[-1]["activityId"]]["checkIn"]["feeling"] = "Weak"
+        self.server.save(state)
+        self.assertEqual(self.api("/api/state")["paceInsight"]["status"], "steady")
+        self.assertFalse(self.relay.updated)
 
     def test_slower_insight_requires_complete_splits_and_can_be_dismissed(self):
         previous = self.seed_insight(345)
@@ -1158,15 +1367,85 @@ class PlannerTests(unittest.TestCase):
         tempo = state["plan"]["workouts"][1]
         tempo["date"] = self.today.isoformat()
         self.server.save(state)
-        self.garmin.runs.return_value = {"19": self.run_activity("19", 1600, tempo["date"])}
+        self.garmin.runs.return_value = {"19": self.run_activity("19", 1600, tempo["date"]),
+                                         "20": self.run_activity("20", self.past["metres"])}
         self.garmin.workout_splits.return_value = {"planned": [1200, 400], "actual": {
             "1": {"metres": 400, "seconds": 132},
         }}
+        check_ins = {"19": {"effort": 6, "feeling": "Strong"}, "20": {"effort": 2, "feeling": "Normal"}}
+        self.garmin.activity_check_in.side_effect = check_ins.__getitem__
         state = self.api("/api/activities/sync", {})
         self.assertEqual(state["reviews"][tempo["id"]]["reps"][0]["status"], "in_range")
+        self.assertEqual(state["reviews"][tempo["id"]]["garminCheckIn"], check_ins["19"])
+        self.assertEqual(state["reviews"][tempo["id"]]["effort"], "moderate")
+        self.assertEqual(state["reviews"][self.past["id"]]["garminCheckIn"], check_ins["20"])
+        self.assertEqual(state["reviews"][self.past["id"]]["effort"], "easy")
         self.api("/api/activities/sync", {})
         self.garmin.workout_splits.assert_called_once_with("19")
         self.assertFalse(self.relay.updated)
+
+    def test_garmin_check_in_for_manual_match_accepts_partial_and_corrected_ratings(self):
+        self.seed_plan()
+        self.garmin.runs.return_value = {key: self.run_activity(key, self.past["metres"]) for key in ("41", "42")}
+        state = self.api("/api/activities/sync", {})
+        self.assertFalse(state["matches"])
+        self.garmin.activity_check_in.assert_not_called()
+        values = {"planId": "plan", "id": self.past["id"], "activityId": "42"}
+        self.api("/api/activities/link", values)
+        self.garmin.activity_check_in.return_value = {"feeling": "Very weak"}
+        state = self.api("/api/activities/sync", {"automatic": True})
+        self.garmin.activity_check_in.assert_called_once_with("42")
+        self.assertEqual(state["reviews"][self.past["id"]]["garminCheckIn"], {"feeling": "Very weak"})
+        self.assertNotIn("effort", state["reviews"][self.past["id"]])
+
+        state = self.api("/api/activities/effort", {**values, "effort": "hard"})
+        self.assertEqual(state["reviews"][self.past["id"]]["effort"], "hard")
+        self.garmin.activity_check_in.return_value = {"effort": 3, "feeling": "Normal"}
+        state = self.api("/api/activities/sync", {})
+        self.assertEqual(state["reviews"][self.past["id"]]["garminCheckIn"], {"effort": 3, "feeling": "Normal"})
+        self.assertEqual(state["reviews"][self.past["id"]]["effort"], "easy")
+        self.assertEqual(self.server.load()["runEfforts"]["42"], "hard")
+        self.assertFalse(self.relay.updated)
+
+    def test_garmin_check_in_backfills_four_per_sync_and_refreshes_recent_runs(self):
+        self.seed_plan()
+        state = self.server.load()
+        workouts = []
+        for day in (1, 2, 4, 7, 8, 9):
+            item = workout(self.today - timedelta(days=day), "Easy run", [step("Easy", 5000)])
+            workouts.append(item)
+            state["activities"][str(day)] = self.run_activity(str(day), item["metres"], item["date"])
+        state["plan"]["workouts"][:1] = reversed(workouts)
+        self.server.save(state)
+        now = datetime.fromisoformat(f"{self.today}T12:00:00").replace(tzinfo=self.server.timezone)
+        state = self.server.refresh_garmin_check_ins(state, now, automatic=True)
+        self.assertEqual(self.garmin.activity_check_in.call_args_list, [call("1"), call("2"), call("4"), call("7")])
+        self.garmin.activity_check_in.reset_mock()
+        state = self.server.refresh_garmin_check_ins(state, now + timedelta(minutes=15), automatic=False)
+        self.assertEqual(self.garmin.activity_check_in.call_args_list, [call("8"), call("9"), call("1"), call("2")])
+        self.garmin.activity_check_in.reset_mock()
+        state = self.server.refresh_garmin_check_ins(state, now + timedelta(minutes=30), automatic=True)
+        self.garmin.activity_check_in.assert_not_called()
+        self.server.refresh_garmin_check_ins(state, now + timedelta(days=1, minutes=30), automatic=True)
+        self.assertEqual(self.garmin.activity_check_in.call_args_list, [call("1"), call("2"), call("4")])
+
+    def test_garmin_check_in_retries_after_an_hour_and_preserves_the_last_score(self):
+        self.seed_plan()
+        state = self.server.load()
+        state["activities"]["42"] = self.run_activity("42", self.past["metres"])
+        self.server.save(state)
+        now = datetime.fromisoformat(f"{self.today}T12:00:00").replace(tzinfo=self.server.timezone)
+        first = {"effort": 2, "feeling": "Normal"}
+        correction = {"effort": 0, "feeling": "Very weak"}
+        self.garmin.activity_check_in.side_effect = [first, GarminError("Temporary failure"), correction]
+        state = self.server.refresh_garmin_check_ins(state, now, automatic=True)
+        failed = self.server.refresh_garmin_check_ins(state, now + timedelta(minutes=15), automatic=False)
+        self.assertEqual(failed["garminCheckIns"]["42"]["checkIn"], first)
+        pending = self.server.refresh_garmin_check_ins(failed, now + timedelta(minutes=74), automatic=True)
+        self.assertEqual(self.garmin.activity_check_in.call_count, 2)
+        refreshed = self.server.refresh_garmin_check_ins(pending, now + timedelta(minutes=75), automatic=True)
+        self.assertEqual(refreshed["garminCheckIns"]["42"]["checkIn"], correction)
+        self.assertNotIn("retryAt", refreshed["garminCheckIns"]["42"])
 
     def test_easy_run_effort_is_saved_with_the_matched_activity(self):
         self.seed_plan()

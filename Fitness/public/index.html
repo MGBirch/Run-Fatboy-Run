@@ -29,13 +29,13 @@
           <label>Race name <input name="name" maxlength="80" placeholder="e.g. Spring 10K"></label>
           <label>Distance <select name="event"><option value="5k">5K</option><option value="10k">10K</option><option value="half">Half marathon</option><option value="marathon">Marathon</option></select></label>
           <label>Race date <input name="date" type="date" required></label>
-          <label>Goal time in minutes <input name="goal" type="number" min="10" max="900" placeholder="Optional"></label>
+          <label>Goal time <input name="goal" type="text" placeholder="e.g. 1:45:30"></label>
         </div></fieldset>
         <fieldset><legend>Current training</legend><div class="fields">
           <label>Recent weekly distance (km) <input name="weekly" type="number" min="1" max="200" step="0.1" required placeholder="e.g. 20"></label>
           <label>Longest recent run (km) <input name="longest" type="number" min="1" max="200" step="0.1" required placeholder="e.g. 8"></label>
           <label>Recent race distance (km) <input name="recentKm" type="number" min="3" max="42.2" step="0.01" placeholder="Optional"></label>
-          <label>Recent race time (minutes) <input name="recentMinutes" type="number" min="8" max="900" step="0.01" placeholder="Optional"></label>
+          <label>Recent race time <input name="recentMinutes" type="text" placeholder="e.g. 25:30"></label>
           <label>Race or time trial date <input name="recentDate" type="date" aria-describedby="benchmark-date-hint">
             <small class="hint" id="benchmark-date-hint">Use a continuous race or time trial from the past 12 weeks for a forecast.</small></label>
         </div>
@@ -85,6 +85,11 @@
           <div><span>Planned</span><strong id="week-planned"></strong></div>
           <div><span>Completed</span><strong id="week-completed"></strong></div>
         </div>
+        <div class="insight-actions"><button id="adjust-week" class="quiet" type="button" hidden>Adjust week</button></div>
+        <section id="week-publishing" class="panel" aria-labelledby="week-publishing-heading" hidden>
+          <h2 id="week-publishing-heading">Pending Intervals.icu changes</h2>
+          <ul id="week-publishing-list" class="training-list"></ul>
+        </section>
         <ol id="workouts" class="workouts" aria-label="Daily schedule"></ol>
       </section>
       <section class="tab-view" id="view-insights" aria-labelledby="insights-title" hidden>
@@ -102,8 +107,8 @@
               </div>
               <div id="pace-manual" class="fields pace-fields" hidden>
                 <label>Race distance (km) <input id="benchmark-km" type="number" min="3" max="42.2" step="0.01" required disabled></label>
-                <label>Race time (minutes) <input id="benchmark-minutes" type="number" min="8" max="900" step="0.01" required disabled></label>
-                <p class="hint">Use the race or time-trial result. For example, enter 25.5 for 25 minutes 30 seconds.</p>
+                <label>Race time <input id="benchmark-minutes" type="text" placeholder="e.g. 25:30" required disabled></label>
+                <p class="hint">Enter the race or time-trial result as m:ss or h:mm:ss.</p>
               </div>
               <div id="pace-target" class="fields pace-fields" hidden>
                 <label>Target or faster pace (min/km) <input id="tempo-fast" type="text" maxlength="5" pattern="[0-9]{1,2}:[0-5][0-9]" placeholder="4:30" required disabled></label>
@@ -230,7 +235,7 @@
                   <option value="5k">5K</option><option value="10k">10K</option><option value="half">Half marathon</option><option value="marathon">Marathon</option>
                 </select></label>
                 <label>Result date <input name="date" type="date" required></label>
-                <label>Finish time in minutes <input name="minutes" type="number" min="8" max="900" step="0.01" required></label>
+                <label>Finish time <input name="minutes" type="text" placeholder="e.g. 1:45:30" required></label>
               </div>
               <div id="goal-benchmark-garmin" class="training-form" hidden>
                 <label>Race or time trial <select name="activityId" required disabled></select></label>
@@ -307,6 +312,31 @@
       </form>
     </section>
     <p id="marathon-dialog-error" class="error" role="status"></p>
+  </dialog>
+  <dialog id="adjust-week-dialog" aria-labelledby="adjust-week-title">
+    <form method="dialog" class="dialog-close"><button class="quiet">Close</button></form>
+    <h2 id="adjust-week-title">Adjust week</h2>
+    <p id="adjust-week-dates" class="hint"></p>
+    <form id="adjust-week-form" class="schedule-form">
+      <fieldset>
+        <legend>Unavailable days</legend>
+        <div id="adjust-week-unavailable" class="days"></div>
+        <button name="action" value="propose" class="quiet" type="submit">Suggest reshuffle</button>
+      </fieldset>
+      <fieldset>
+        <legend>Workouts</legend>
+        <p class="hint">To swap two workouts, set each workout to the other’s day.</p>
+        <div id="adjust-week-workouts"></div>
+      </fieldset>
+      <button name="action" value="preview" class="quiet" type="submit">Preview changes</button>
+    </form>
+    <section id="adjust-week-preview" class="schedule-form" aria-labelledby="adjust-week-preview-heading" hidden>
+      <h3 id="adjust-week-preview-heading">Week preview</h3>
+      <p id="adjust-week-distance" class="hint"></p>
+      <ol id="adjust-week-changes" class="preview-days"></ol>
+      <form id="adjust-week-confirm"><button id="adjust-week-save" class="primary" type="submit">Save week</button></form>
+    </section>
+    <p id="adjust-week-error" class="error" role="status"></p>
   </dialog>
   <dialog id="workout-dialog" aria-labelledby="workout-title">
     <form method="dialog" class="dialog-close"><button class="quiet">Close</button></form>

@@ -69,7 +69,11 @@ Create a Garmin Personal API key and set `GARMIN_PERSONAL_API_KEY` alongside you
 
 **Today** shows the scheduled workout or the next run on a rest day. **Schedule** shows the Monday-to-Sunday calendar and planned and completed distance. Tap a workout to see its steps and publishing status, preview a move or skip, or correct a Garmin match. Completed distance counts Garmin runs on the day you ran them. Choose **No match** to unlink a run. An automatic match requires an unambiguous run of roughly the planned distance on the scheduled date. Find Garmin sync and training reviews in **Insights**, and race forecasts, benchmarks, and publishing in **Plan**.
 
+Use **Schedule → Adjust week** to mark unavailable days, request a reshuffle, or swap workouts. Preview the changes and mileage before saving. For a published plan, any unconfirmed updates or removals appear under **Pending Intervals.icu changes** in Schedule, where you can retry each one.
+
 Matched runs get an automatic **Run review** with planned and actual distance, recorded time, and average pace. Start your scheduled interval workout on the watch to record its laps and steps. When those steps line up with the plan, the review compares each rep against its pace range and identifies short or missing reps. It shows the whole-run summary if the splits are unavailable. With the Garmin key configured, the server checks every 15 minutes while it is running, including when the app is closed. Set `GARMIN_SYNC_MINUTES=0` to use only app-open and manual sync.
+
+Record your perceived effort and how you felt on Garmin when you save the run. Garmin sync adds both ratings to the matched workout’s **Run review** and uses them as your check-in. If Garmin has no effort score for the run, you can enter it in **Run review**.
 
 **Pace Insights** looks for a pattern across three comparable tempo workouts with the current target range, complete Garmin splits and an effort check-in. Review and approve a suggested change to apply it. **Review tempo pace** also accepts a continuous race or time-trial result or a manual pace target. If the plan is already published, the app sends approved targets for future tempo reps to Intervals.icu under the existing workout IDs. Use **Retry Garmin update** if a change is pending. Easy runs and the easy portions of long runs use effort cues.
 
@@ -80,6 +84,8 @@ Weekly review shows recorded splits from the previous week’s tempo, intervals 
 Open **Easy pace** to enter a comfortable starting pace or confirm three recent easy runs and use the suggested range. Log how easy runs felt to get an updated suggestion in **Weekly review**. The range appears in the app, and the Garmin workout uses conversational effort.
 
 ## Race forecast and workout adjustments
+
+Enter goal times and race or time-trial results as `m:ss` or `h:mm:ss`, such as `25:30` or `1:45:30`.
 
 The plan preview shows your original finish-time goal, the working target, the benchmark estimate and a week-by-week progression. Enter a continuous race or time trial from the past 12 weeks when setting up the plan, or add an eligible Garmin activity or manual result under **Race forecast**. A recent result at your goal distance gets priority. For a marathon, the estimate can also use a 10K or half marathon and your recent weekly training distance. Conditional milestones depend on your training and future benchmark results. [Race-time prediction study](https://pmc.ncbi.nlm.nih.gov/articles/PMC5000509/#Sec24)
 

@@ -8,7 +8,7 @@ from marathon_quality import (QUALITY_KINDS, is_tempo_check, is_tune_up, max_lev
 from planner import DISTANCES, number, parse_date, step, weekday_distances, workout
 from race_profiles import (BENCHMARK_AGE, LONG_GROWTH_KM, RACE_REPS, VOLUME_GROWTH, WEEK,
                            practice_range, race_reference, taper_factors, training_phases, weeks_to_race)
-from run_review import EFFORT_LABEL, marathon_step
+from run_review import EFFORT_LABEL, felt_weak, garmin_check_in, marathon_step, resolved_effort
 
 
 RECOVERY_OPTIONS = ("recovered", "extra_recovery")
@@ -62,8 +62,11 @@ def confirmed_baseline(state, matches, values, today, zone):
         activity_id = matches.get(item["id"])
         run = recent.get(activity_id)
         if (run and item["kind"] in ("Easy run", "Long run") and not marathon_step(item)
-                and state["runEfforts"].get(activity_id) == "easy" and run["metres"] >= 5000 and run["seconds"] > 0):
-            comfortable_paces.append(1000 * run["seconds"] / run["metres"])
+                and run["metres"] >= 5000 and run["seconds"] > 0):
+            check_in = garmin_check_in(state, activity_id)
+            if (resolved_effort(check_in, state["runEfforts"].get(activity_id)) == "easy"
+                    and not felt_weak(check_in)):
+                comfortable_paces.append(1000 * run["seconds"] / run["metres"])
     easy_pace = round(median(comfortable_paces)) if len(comfortable_paces) >= 2 else None
     return {"weekly": weekly, "longest": longest, "source": source,
             "asOf": today.isoformat(), "easyPace": easy_pace}

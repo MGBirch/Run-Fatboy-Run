@@ -17,6 +17,23 @@ def marathon_step(workout):
     return next((step for step in workout["steps"] if step["label"] == MARATHON_PACE_LABEL), None)
 
 
+def garmin_check_in(state, activity_id):
+    return state.get("garminCheckIns", {}).get(activity_id, {}).get("checkIn", {})
+
+
+def felt_weak(check_in):
+    return bool(check_in and check_in.get("feeling") in ("Very weak", "Weak"))
+
+
+def resolved_effort(check_in, manual_effort, *, structured=False):
+    score = check_in.get("effort")
+    if score is None:
+        return manual_effort
+    if score >= (8 if structured else 6):
+        return "hard"
+    return "easy" if score <= 3 else "moderate"
+
+
 def numeric(value, minimum=0):
     return type(value) in (int, float) and isfinite(value) and value >= minimum
 

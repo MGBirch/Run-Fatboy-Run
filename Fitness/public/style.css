@@ -75,6 +75,8 @@ h1[tabindex="-1"]:focus { outline: none; }
 .week-summary > div { display: grid; gap: .18rem; border: 1px solid var(--border); border-radius: .65rem; padding: .65rem .85rem; }
 .week-summary span { color: var(--muted); font-size: .9rem; }
 .week-summary strong { font-size: 1.35rem; }
+#week-publishing .training-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+#week-publishing-list p { overflow-wrap: anywhere; }
 .workouts { list-style: none; padding: 0; display: grid; gap: .55rem; margin: 0; }
 .day-card { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: .7rem; align-items: start; border: 1px solid var(--border); border-radius: .65rem; padding: .55rem .65rem; }
 .day-card.today { border-color: var(--accent); }
@@ -129,6 +131,11 @@ dialog::backdrop { background: #08090dcc; }
 .preview-days { list-style: none; padding: 0; margin-block: .4rem .8rem; }
 .preview-days li { padding: .35rem 0; border-bottom: 1px solid var(--border); font-size: .9rem; }
 .preview-changed { color: var(--accent); }
+#adjust-week-form { clear: both; }
+#adjust-week-form fieldset { margin-bottom: 1rem; }
+#adjust-week-workouts { display: grid; gap: .55rem; }
+#adjust-week-workouts label { margin: 0; }
+#adjust-week-error:not(:empty) { margin-top: .65rem; }
 .marathon-panel summary, #marathon-dialog summary { cursor: pointer; font-weight: 700; }
 .home-screen p { margin-top: .55rem; }
 .home-screen a { color: var(--accent); }

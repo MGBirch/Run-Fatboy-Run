@@ -2,7 +2,7 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 
-from run_review import EFFORT_LABEL
+from run_review import EFFORT_LABEL, felt_weak
 from marathon_quality import EVIDENCE_DAYS, is_tempo_check
 
 
@@ -46,20 +46,24 @@ def pace_insight(state, matches, reviews, today):
     for day, item in sessions:
         result = reviews[item["id"]]
         reps = result.get("reps", [])
-        effort = state["tempoEfforts"].get(matches[item["id"]])
+        effort = result.get("effort")
         if not effort or len(reps) != len(tempo_steps(item)) or any(
             rep["status"] not in {"in_range", "fast", "slow"} for rep in reps
         ):
             continue
-        evidence.append({"workoutId": item["id"], "activityId": matches[item["id"]], "date": day,
-                         "effort": effort, "reps": len(reps),
-                         "inRange": sum(rep["status"] == "in_range" for rep in reps),
-                         "faster": sum(rep["status"] == "fast" for rep in reps),
-                         "slower": sum(rep["status"] == "slow" for rep in reps)})
+        session = {"workoutId": item["id"], "activityId": matches[item["id"]], "date": day,
+                   "effort": effort, "reps": len(reps),
+                   "inRange": sum(rep["status"] == "in_range" for rep in reps),
+                   "faster": sum(rep["status"] == "fast" for rep in reps),
+                   "slower": sum(rep["status"] == "slow" for rep in reps)}
+        if result.get("garminCheckIn"):
+            session["garminCheckIn"] = result["garminCheckIn"]
+        evidence.append(session)
     if len(evidence) < 3:
         return {"status": "waiting", "ready": len(evidence), "comparable": len(sessions)}
 
-    if all(item["effort"] == "easy" and 5 * (item["inRange"] + item["faster"]) >= 4 * item["reps"]
+    if all(item["effort"] == "easy" and not felt_weak(item.get("garminCheckIn"))
+           and 5 * (item["inRange"] + item["faster"]) >= 4 * item["reps"]
            for item in evidence):
         shift = -5
     elif all(item["effort"] == "hard" and 2 * item["slower"] >= item["reps"] for item in evidence):

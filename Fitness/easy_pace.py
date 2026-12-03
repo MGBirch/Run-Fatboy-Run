@@ -1,6 +1,8 @@
 from datetime import timedelta
 from statistics import median
 
+from run_review import felt_weak, garmin_check_in, resolved_effort
+
 
 def easy_range(centre, tempo):
     if tempo:
@@ -30,9 +32,15 @@ def starting_pace(state, matches, runs, tempo):
     marks = state.get("easyPaceMarks", {})
     easy_matches = {matches[item["id"]] for item in state["plan"]["workouts"]
                     if item["kind"] == "Easy run" and item["id"] in matches}
-    confirmed = [run for run in runs if marks.get(run["id"]) == "confirmed" or
-                 (run["id"] in easy_matches and marks.get(run["id"]) != "excluded"
-                  and state["runEfforts"].get(run["id"]) == "easy")]
+    confirmed = []
+    for run in runs:
+        activity = run["id"]
+        mark = marks.get(activity)
+        check_in = garmin_check_in(state, activity)
+        effort = resolved_effort(check_in, state["runEfforts"].get(activity))
+        if mark == "confirmed" or (activity in easy_matches and mark != "excluded" and effort == "easy"
+                                   and not felt_weak(check_in)):
+            confirmed.append(run)
     if len(confirmed) < 3:
         return None
     evidence = confirmed[:3]
@@ -78,10 +86,14 @@ def weekly_easy_pace(state, matches, today, excluded, tempo, week):
     evidence = []
     for run in eligible_runs(state, matches, today, excluded):
         activity = run["id"]
-        effort = state["runEfforts"].get(activity)
+        check_in = garmin_check_in(state, activity)
+        effort = resolved_effort(check_in, state["runEfforts"].get(activity))
         if (planned.get(activity) == current and activity not in used and marks.get(activity) != "excluded"
                 and effort and run["date"] <= week["end"]):
-            evidence.append({"id": activity, "date": run["date"], "pace": activity_pace(run), "effort": effort})
+            result = {"id": activity, "date": run["date"], "pace": activity_pace(run), "effort": effort}
+            if check_in:
+                result["garminCheckIn"] = check_in
+            evidence.append(result)
         if len(evidence) == 3:
             break
 
@@ -95,7 +107,9 @@ def weekly_easy_pace(state, matches, today, excluded, tempo, week):
             reason = "Two recent runs felt harder than easy. Try a slightly slower range."
         elif week["recovery"] == "recovered" and all(run["effort"] == "easy" for run in evidence):
             drift = median(run["pace"] for run in evidence) - centre
-            if abs(drift) >= 5:
+            if drift <= -5 and any(felt_weak(run.get("garminCheckIn")) for run in evidence):
+                reason = "Hold this pace while a recent run felt weak."
+            elif abs(drift) >= 5:
                 shift = 5 if drift > 0 else -5
                 reason = "Your last three runs felt easy and support adjusting the range to your usual pace."
     suggested = easy_range(centre + shift, tempo)

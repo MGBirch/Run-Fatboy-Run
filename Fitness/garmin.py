@@ -13,6 +13,7 @@ from run_review import MAX_FIT_BYTES, decode_workout_splits
 BASE_URL = "https://personal.connectapi.garmin.com"
 TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 ACTIVITIES_PATH = "/activitylist-service/activities/search/activities"
+WORKOUT_FEELINGS = {0: "Very weak", 25: "Weak", 50: "Normal", 75: "Strong", 100: "Very strong"}
 
 
 class GarminError(Exception):
@@ -99,6 +100,20 @@ class Garmin:
         if not isinstance(page, list):
             raise GarminError("Garmin returned an unexpected activity list. Try syncing again.")
         return page
+
+    def activity_check_in(self, activity_id):
+        activity = self.api_read(f"/activity-service/activity/{int(activity_id)}", "application/json", json.load)
+        summary = activity.get("summaryDTO") if isinstance(activity, dict) else None
+        if not isinstance(summary, dict):
+            raise GarminError("Garmin returned unexpected activity details.")
+        effort = summary.get("directWorkoutRpe")
+        feeling = summary.get("directWorkoutFeel")
+        check_in = {}
+        if type(effort) is int and 0 <= effort <= 100:
+            check_in["effort"] = effort / 10
+        if type(feeling) is int and feeling in WORKOUT_FEELINGS:
+            check_in["feeling"] = WORKOUT_FEELINGS[feeling]
+        return check_in
 
     def workout_splits(self, activity_id):
         data = self.api_read(f"/download-service/files/activity/{int(activity_id)}", "*/*",

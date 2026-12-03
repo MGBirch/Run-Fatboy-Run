@@ -1,7 +1,7 @@
 from datetime import timedelta
 from math import ceil
 
-from planner import DISTANCES, number, parse_date
+from planner import DISTANCES, duration_minutes, number, parse_date
 
 
 WEEK = timedelta(days=7)
@@ -62,7 +62,8 @@ def benchmark(values, today, activity=None):
         DISTANCES[distance][0] if isinstance(distance, str) and distance in DISTANCES else None)
     if not metres or not today - BENCHMARK_AGE <= parse_date(day) <= today:
         raise ValueError("Choose a 5K, 10K, half marathon or marathon result from the past 12 weeks.")
-    seconds = activity["elapsedSeconds"] if activity else round(number(values.get("minutes"), 8, 900, "result minutes") * 60)
+    seconds = (activity["elapsedSeconds"] if activity
+               else round(duration_minutes(values.get("minutes"), 8, 900, "finish time") * 60))
     number(seconds * 1000 / metres, 150, 1200, "result seconds per km")
     return {"date": day, "metres": metres, "seconds": seconds, "activityId": activity["id"] if activity else None}
 
